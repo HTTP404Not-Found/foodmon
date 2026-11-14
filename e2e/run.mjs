@@ -1,5 +1,5 @@
 // 端對端測試：在真實 Chrome（headless、手機尺寸）上跑完整流程。
-// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|all]   （預設 all）
+// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|layout|all]   （預設 all）
 // 需先 npm run build；若 4173 沒有伺服器，會自動啟動 vite preview。
 import { chromium } from "playwright-core";
 import { spawn, execFileSync } from "node:child_process";
@@ -183,6 +183,21 @@ async function alphaStats(page, sel) {
   }, sel);
 }
 
+/** 內層元素的外框是否完全落在外層元素內（容許 1px 誤差）。回傳雙方座標方便除錯。 */
+async function boxInside(page, innerSel, outerSel) {
+  return page.evaluate(
+    ([i, o]) => {
+      const a = document.querySelector(i)?.getBoundingClientRect();
+      const b = document.querySelector(o)?.getBoundingClientRect();
+      if (!a || !b) return { ok: false, a: null, b: null };
+      const f = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) });
+      const ok = a.left >= b.left - 1 && a.top >= b.top - 1 && a.right <= b.right + 1 && a.bottom <= b.bottom + 1;
+      return { ok, a: f(a), b: f(b) };
+    },
+    [innerSel, outerSel],
+  );
+}
+
 async function toPreview(page, file) {
   await page.click(T("fab"));
   await page.waitForSelector(T("step-camera"));
@@ -261,8 +276,12 @@ async function groupCore() {
     eq(s.type, "image/png", "去背輸出格式");
     assert(s.transparent > 0.01, `應有透明像素（${s.transparent.toFixed(3)}）`);
     assert(s.opaque > 0.1, `應保留食物主體（${s.opaque.toFixed(3)}）`);
+    const fit = await boxInside(page, T("preview-img"), T("preview-stage"));
+    assert(fit.ok, `預覽圖（去背後）不得超出預覽區：${JSON.stringify(fit)}`);
     await page.click(T("view-orig"));
     eq(await page.getAttribute(T("preview-img"), "data-view"), "orig", "切到原圖");
+    const fitOrig = await boxInside(page, T("preview-img"), T("preview-stage"));
+    assert(fitOrig.ok, `預覽圖（原圖）不得超出預覽區：${JSON.stringify(fitOrig)}`);
     await page.click(T("view-cut"));
     eq(await page.getAttribute(T("preview-img"), "data-view"), "cut", "切回去背");
     ST.alpha = s;
@@ -284,6 +303,18 @@ async function groupCore() {
     await page.fill('input[aria-label="自訂標籤"]', "加蛋");
     await page.press('input[aria-label="自訂標籤"]', "Enter");
     await page.fill(T("note-input"), "  湯頭濃，記得加辣  ");
+    // 好不好吃（選填）：預設都不選；可切換、再點一次取消
+    assert((await page.textContent(T("form-taste-label"))).includes("選填"), "標示為選填");
+    eq(await page.getAttribute(T("form-taste-good"), "aria-pressed"), "false", "預設未選 好吃");
+    eq(await page.getAttribute(T("form-taste-bad"), "aria-pressed"), "false", "預設未選 不好吃");
+    await page.click(T("form-taste-bad"));
+    eq(await page.getAttribute(T("form-taste-bad"), "aria-pressed"), "true", "選了 不好吃");
+    await page.click(T("form-taste-good"));
+    eq(await page.getAttribute(T("form-taste-good"), "aria-pressed"), "true", "改選 好吃");
+    eq(await page.getAttribute(T("form-taste-bad"), "aria-pressed"), "false", "兩個選項互斥");
+    await page.click(T("form-taste-good"));
+    eq(await page.getAttribute(T("form-taste-good"), "aria-pressed"), "false", "再點一次取消");
+    await page.click(T("form-taste-good")); // 最後選「好吃」，之後檢查有存進資料庫
     await shot(page, "06-form");
     await page.click(T("form-next"));
     await page.waitForSelector(T("step-location"));
@@ -319,6 +350,7 @@ async function groupCore() {
     eq(r.name, "巷口牛肉麵", "名稱");
     eq(r.category, "staple", "類別");
     eq(r.tags, ["辣", "鹹", "加蛋"], "標籤");
+    eq(r.taste, "good", "新增時選的「好吃」存進同一筆");
     eq(r.note, "湯頭濃，記得加辣", "備註已 trim");
     eq(r.cutoutType, "image/png", "去背圖格式");
     assert(r.cutoutSize > 2000, "去背圖有內容");
@@ -1117,27 +1149,28 @@ async function groupRewards() {
 // 新增流程本身已由 core 群組測過。
 async function seedFoods(page, specs) {
   await page.evaluate(async (specs) => {
-    const png = (i) =>
+    const png = (i, w, h) =>
       new Promise((res) => {
         const c = document.createElement("canvas");
-        c.width = 240;
-        c.height = 200;
+        c.width = w;
+        c.height = h;
         const g = c.getContext("2d");
+        const k = w / 240;
         g.fillStyle = `hsl(${(i * 47) % 360} 65% 55%)`;
         g.beginPath();
-        if (i % 3 === 0) g.ellipse(120, 105, 90, 70, 0, 0, Math.PI * 2);
-        else if (i % 3 === 1) g.roundRect(40, 30, 160, 140, 36);
+        if (i % 3 === 0) g.ellipse(w * 0.5, h * 0.525, w * 0.375, h * 0.35, 0, 0, Math.PI * 2);
+        else if (i % 3 === 1) g.roundRect(w / 6, h * 0.15, (w * 2) / 3, h * 0.7, 36 * k);
         else {
-          g.moveTo(120, 20);
-          g.lineTo(215, 175);
-          g.lineTo(25, 175);
+          g.moveTo(w * 0.5, h * 0.1);
+          g.lineTo(w * 0.896, h * 0.875);
+          g.lineTo(w * 0.104, h * 0.875);
           g.closePath();
         }
         g.fill();
         g.fillStyle = "#fff";
         g.beginPath();
-        g.arc(95, 95, 10, 0, 7);
-        g.arc(145, 95, 10, 0, 7);
+        g.arc(w * 0.396, h * 0.475, 10 * k, 0, 7);
+        g.arc(w * 0.604, h * 0.475, 10 * k, 0, 7);
         g.fill();
         c.toBlob(res, "image/png");
       });
@@ -1150,7 +1183,9 @@ async function seedFoods(page, specs) {
     const recs = [];
     for (let i = 0; i < specs.length; i++) {
       const sp = specs[i];
-      const b = await png(i);
+      const w = sp.w ?? 240;
+      const h = sp.h ?? 200;
+      const b = await png(i, w, h);
       recs.push({
         id: crypto.randomUUID(),
         name: sp.name,
@@ -1158,8 +1193,8 @@ async function seedFoods(page, specs) {
         tags: [],
         note: "",
         cutout: b,
-        cutoutW: 240,
-        cutoutH: 200,
+        cutoutW: w,
+        cutoutH: h,
         original: b,
         location: { lat: 25.03 + i * 0.01, lng: 121.56 + i * 0.01, accuracy: 20, source: "gps", at: base + i * 1000 },
         coverage: 0.4,
@@ -1357,6 +1392,90 @@ async function groupAlbum() {
 }
 
 // ===================================================================
+// 群組 7：版面（真實尺寸去背圖不得撐破容器；不同手機可視高度下翻頁鈕要看得到）
+// ===================================================================
+// 回歸測試：之前的 e2e 只用 240x200 的小圖，圖片 max-height:100% 在 grid 容器裡不生效的問題測不出來；
+// 實機（去背圖長邊可達 768 px）就破版。這裡刻意用「比容器大很多」的圖。
+async function groupLayout() {
+  currentGroup = "layout";
+  console.log("\n[layout] 版面（大尺寸去背圖、不同可視高度）");
+  const dir = fs.mkdtempSync(path.join(TMP, "prof-layout-"));
+  const { ctx, page } = await launch({ dir });
+  page.setDefaultTimeout(30_000);
+  await page.goto(BASE);
+  await page.waitForSelector(T("screen-map"));
+  // 由新到舊：seed 的順序是舊→新，所以最後一筆（小圖）在最前面
+  const specs = [
+    { name: "高瓶身", category: "drink", w: 600, h: 820, taste: "good" }, // 像牛奶盒：又高又大
+    { name: "寬盤子", category: "staple", w: 800, h: 480 },
+    { name: "超大圖", category: "snack", w: 768, h: 768 },
+    { name: "小圖", category: "dessert", w: 120, h: 90 }, // 比容器小：不得被拉大變形
+  ];
+  await seedFoods(page, specs);
+  await page.reload();
+
+  const heights = [844, 740, 690, 640];
+  for (const H of heights) {
+    await test(`圖鑑（可視高度 ${H}px）：每張圖都在自己的格子內、絲帶與星星不跑出格子、翻頁鈕與說明不被導覽列蓋住`, async () => {
+      await page.setViewportSize({ width: 390, height: H });
+      await goHash(page, "/collection");
+      await page.waitForSelector(T("album"));
+      await imagesLoaded(page, `${T("wall")} img`);
+      await page.waitForTimeout(300);
+      const info = await page.evaluate(() => {
+        const f = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height, r: r.right, b: r.bottom });
+        const cells = [...document.querySelectorAll(".album-cell:not(.empty)")].map((li) => ({
+          cell: f(li.getBoundingClientRect()),
+          img: f(li.querySelector("img").getBoundingClientRect()),
+          ribbon: f(li.querySelector(".ribbon").getBoundingClientRect()),
+          stars: f(li.querySelector(".stars").getBoundingClientRect()),
+          nat: [li.querySelector("img").naturalWidth, li.querySelector("img").naturalHeight],
+        }));
+        return {
+          cells,
+          pager: f(document.querySelector(".album-pager").getBoundingClientRect()),
+          legend: f(document.querySelector("[data-testid=album-legend]").getBoundingClientRect()),
+          nav: f(document.querySelector(".bottom-nav").getBoundingClientRect()),
+        };
+      });
+      // 絲帶刻意歪 2.5°，外框會多出 1～2px，所以對絲帶放寬到 3px；其餘 1px
+      const within = (a, b, tol = 1) => a.x >= b.x - tol && a.y >= b.y - tol && a.r <= b.r + tol && a.b <= b.b + tol;
+      eq(info.cells.length, 4, "4 格");
+      info.cells.forEach((c, i) => {
+        assert(within(c.img, c.cell), `第 ${i + 1} 格圖片超出格子：${JSON.stringify({ img: c.img, cell: c.cell })}`);
+        assert(within(c.ribbon, c.cell, 3), `第 ${i + 1} 格絲帶超出格子：${JSON.stringify({ ribbon: c.ribbon, cell: c.cell })}`);
+        assert(within(c.stars, c.cell), `第 ${i + 1} 格星星超出格子`);
+        assert(c.img.b <= c.stars.y + 8 && c.img.b <= c.ribbon.y + 12, `第 ${i + 1} 格圖片不得蓋住星星與絲帶（圖底 ${c.img.b.toFixed(0)}、星星頂 ${c.stars.y.toFixed(0)}）`);
+      });
+      assert(info.legend.b <= info.nav.y, `說明文字被導覽列蓋住（說明底 ${info.legend.b.toFixed(0)} ＞ 導覽頂 ${info.nav.y.toFixed(0)}）`);
+      assert(info.pager.b <= info.nav.y, "翻頁鈕被導覽列蓋住");
+      if (H === 844) await shot(page, "l01-album-844");
+      if (H === 690) await shot(page, "l02-album-690");
+    }, page);
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rows = await dbDump(page);
+  for (const sp of specs) {
+    const id = rows.find((r) => r.name === sp.name).id;
+    await test(`詳情頁：「${sp.name}」（${sp.w}×${sp.h}）主圖在容器內，且不蓋住下方欄位`, async () => {
+      await goHash(page, `/food/${id}`);
+      await page.waitForSelector(T("screen-detail"));
+      await imagesLoaded(page, ".detail-stage img");
+      const fit = await boxInside(page, ".detail-stage img", ".detail-stage");
+      assert(fit.ok, `主圖超出容器：${JSON.stringify(fit)}`);
+      const below = await page.evaluate(
+        () => document.querySelector("[data-testid=detail-name]").getBoundingClientRect().top - document.querySelector(".detail-stage").getBoundingClientRect().bottom,
+      );
+      assert(below >= 0, `名稱欄被主圖區蓋住（間距 ${below}）`);
+      await shot(page, `l03-detail-${sp.w}x${sp.h}`);
+    }, page);
+  }
+
+  await ctx.close();
+}
+
+// ===================================================================
 const group = process.argv[2] ?? "all";
 await ensureServer();
 const t0 = Date.now();
@@ -1367,6 +1486,7 @@ try {
   if (group === "all" || group === "failure") await groupFailure();
   if (group === "all" || group === "rewards") await groupRewards();
   if (group === "all" || group === "album") await groupAlbum();
+  if (group === "all" || group === "layout") await groupLayout();
 
   currentGroup = "audit";
   console.log("\n[audit] 網路與隱私稽核（整個測試期間）");

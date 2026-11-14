@@ -451,9 +451,18 @@ p {
     drop-shadow(0 5px 8px rgba(70, 40, 10, 0.28));
   user-select: none;
 }
-.sticker.big {
-  width: 100%;
-  height: 100%;
+.sticker.big,
+.sticker.fill {
+  /* 容器需 position: relative，並可用 --pad 設內距。
+     用絕對定位而不是 width/height:100% + max-height:100%：
+     後者在 grid/flex 容器裡會被圖片的原始尺寸撐開（大尺寸真實去背圖就會破版）。 */
+  position: absolute;
+  inset: var(--pad, 0px);
+  width: calc(100% - 2 * var(--pad, 0px));
+  height: calc(100% - 2 * var(--pad, 0px));
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
 }
 .sticker.mid {
   width: 130px;
@@ -511,11 +520,10 @@ p {
   gap: 6px;
 }
 .wall-art {
+  --pad: 10px;
+  position: relative;
   width: 100%;
   aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  padding: 10px;
 }
 
 /* ---------- 底部導覽 ---------- */
@@ -779,13 +787,12 @@ p {
 }
 
 .preview-stage {
+  --pad: 18px;
+  position: relative;
   margin: 4px 14px 10px;
   flex: 1;
   min-height: 0;
   border-radius: 20px;
-  display: grid;
-  place-items: center;
-  padding: 18px;
   overflow: hidden;
 }
 .checker {
@@ -795,13 +802,12 @@ p {
   background-size: 20px 20px;
   background-position: 0 0, 10px 10px;
 }
-.preview-stage img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
 .preview-stage img.orig {
-  border-radius: 12px;
+  position: absolute;
+  inset: var(--pad);
+  width: calc(100% - 2 * var(--pad));
+  height: calc(100% - 2 * var(--pad));
+  object-fit: contain;
 }
 .segmented {
   display: flex;
@@ -854,6 +860,10 @@ p {
   font-style: normal;
   color: var(--terracotta);
   font-weight: 700;
+}
+.label em.optional {
+  color: var(--muted);
+  font-weight: 600;
 }
 .field input[type="text"],
 .field textarea,
@@ -961,10 +971,9 @@ p {
   padding-bottom: 40px;
 }
 .detail-stage {
+  --pad: 18px;
+  position: relative;
   height: 240px;
-  display: grid;
-  place-items: center;
-  padding: 18px;
   margin-bottom: 14px;
   border-radius: 22px;
   background: linear-gradient(180deg, #fde9cf, #fdf3e4);
@@ -1799,8 +1808,16 @@ p {
 }
 .album-cell {
   min-width: 0;
-  /* 一頁 3 列加上翻頁鈕，在常見手機高度（約 844 px）內不必捲動就看得到 */
-  aspect-ratio: 1 / 1.04;
+  /* 一頁 3 列。舊寫法用固定寬高比，手機瀏覽器網址列/工具列佔掉高度時（實測可視高度約 690 px），
+     翻頁鈕與說明會被底部導覽列蓋住；改成依「實際可視高度」算每列高度，讓整頁剛好放得下。
+     340px ＝ 標題列、排序列、書頁邊距、翻頁鈕、說明文字與底部導覽列保留區的總和（見 e2e layout 群組實測）。 */
+  --row-h: 150px;
+  height: var(--row-h);
+}
+@supports (height: 100dvh) {
+  .album-cell {
+    --row-h: clamp(92px, calc((100dvh - 340px) / 3), 156px);
+  }
 }
 .album-cell.empty {
   visibility: hidden;
@@ -1812,10 +1829,10 @@ p {
   cursor: pointer;
 }
 .album-cell .wall-art {
+  --pad: 6px;
   flex: 1 1 auto;
   min-height: 0;
   aspect-ratio: auto;
-  padding: 4px 6px 0;
 }
 
 /* 星星 */

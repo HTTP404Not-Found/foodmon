@@ -32,7 +32,7 @@
 | 儲存後在地圖上的目前位置顯示美食圖釘 | ✅ | ✅ | 真實 OSM 底圖（見下） |
 | 圖鑑相簿（筆記本風格：活頁環、貼紙感去背圖、依類別上色的名稱絲帶、每頁 2×3 翻頁與滑動、點進詳情、排序） | ✅ | ✅ 版面、翻頁、滑動、長名稱、返回記住頁碼、刪除後頁數（桌面 Chrome 手機尺寸，滑動以滑鼠拖曳模擬） | 真機觸控滑動手感、小螢幕（高度 <800 px）需要捲動才看到翻頁鈕 |
 | 改名／刪除後，圖鑑牆、地圖、詳情、資料庫同步 | ✅ | ✅ | — |
-| 「好不好吃」評價（詳情頁設定，選填）→ 圖鑑星星（**依你指定：好吃＝1 星、不好吃＝4 星**；未評價＝灰色空星） | ✅ | ✅ 設定／取消／資料庫／相簿同步；舊資料沒有此欄位也正常 | 規則是否符合你的本意（見下方說明） |
+| 「好不好吃」評價（新增時或詳情頁設定，選填）→ 圖鑑星星（**依你指定：好吃＝1 星、不好吃＝4 星**；未評價＝灰色空星） | ✅ | ✅ 設定／取消／資料庫／相簿同步；舊資料沒有此欄位也正常 | 規則是否符合你的本意（見下方說明） |
 | 空狀態（地圖、圖鑑牆） | ✅ | ✅ | — |
 | 重新啟動後資料仍在 | ✅ | ✅ 關閉瀏覽器再用同一個設定檔開啟 | iOS Safari 儲存清除政策（見「已知限制」） |
 | 離線開啟 App、離線重新去背 | ✅ | ✅ | 真機 PWA 安裝後的離線行為 |
@@ -59,8 +59,8 @@ npm run preview      # 以 http://localhost:4173 提供 dist/
 ```
 
 - 開發模式：`npm run dev`（`http://localhost:5173`，同網段可用 `http://<電腦IP>:5173`）。開發模式**不註冊 Service Worker**。
-- 單元測試：`npm test`（133 個，vitest + fake-indexeddb）。
-- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 3–4 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure|rewards|album`。
+- 單元測試：`npm test`（135 個，vitest + fake-indexeddb）。
+- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 3–4 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure|rewards|album|layout`。
 - 部署：把 `dist/` 放到任何**靜態、HTTPS** 主機即可（`base` 為 `./`，可放在子路徑）。
 
 ### 在手機上試用（重要）

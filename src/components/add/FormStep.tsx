@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { normalizeName, ValidationError } from "../../store";
-import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS } from "../../types";
+import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS, type Taste } from "../../types";
+import { TasteChips } from "../album";
 import { Sticker } from "../common";
 import { IconBack, IconPlus } from "../icons";
 
@@ -9,6 +10,8 @@ export interface FormValues {
   category: string;
   tags: string[];
   note: string;
+  /** 好不好吃（選填）；null＝先不評價 */
+  taste: Taste | null;
 }
 
 interface Props {
@@ -101,6 +104,13 @@ export function FormStep({ cutout, values, onChange, onBack, onNext }: Props) {
               </button>
             ))}
           </div>
+        </div>
+
+        <div class="field">
+          <span class="label" data-testid="form-taste-label">
+            好不好吃 <em class="optional">選填</em>
+          </span>
+          <TasteChips value={values.taste} onChange={(taste) => set({ taste })} testidPrefix="form-taste" />
         </div>
 
         <div class="field">

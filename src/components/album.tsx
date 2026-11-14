@@ -95,3 +95,34 @@ export function Stars({ taste }: { taste: Taste | undefined }) {
     </span>
   );
 }
+
+/**
+ * 「好不好吃」選項（新增流程與詳情頁共用，兩邊外觀與規則一致）。
+ * 再點一次已選的選項＝取消評價。testidPrefix 例如 "taste" → taste-good / taste-bad。
+ */
+export function TasteChips({
+  value,
+  onChange,
+  testidPrefix = "taste",
+}: {
+  value: Taste | null | undefined;
+  onChange(next: Taste | null): void;
+  testidPrefix?: string;
+}) {
+  return (
+    <div class="chips" role="group" aria-label="好不好吃">
+      {(["good", "bad"] as const).map((t) => (
+        <button
+          key={t}
+          type="button"
+          class={`chip-btn ${value === t ? "on" : ""}`}
+          aria-pressed={value === t}
+          onClick={() => onChange(value === t ? null : t)}
+          data-testid={`${testidPrefix}-${t}`}
+        >
+          {TASTE[t].label}（{"★".repeat(TASTE[t].stars)}）
+        </button>
+      ))}
+    </div>
+  );
+}

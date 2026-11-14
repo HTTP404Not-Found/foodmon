@@ -92,6 +92,7 @@ export async function addFood(input: NewFood): Promise<FoodRecord> {
   const name = normalizeName(input.name);
   if ([...input.note].length > NOTE_MAX) throw new ValidationError("note", `備註最多 ${NOTE_MAX} 字`);
   assertLocation(input.location);
+  if (input.taste !== undefined && !isTaste(input.taste)) throw new ValidationError("taste", "好不好吃只能是「好吃」或「不好吃」");
   const now = Date.now();
   const rec: FoodRecord = {
     ...input,

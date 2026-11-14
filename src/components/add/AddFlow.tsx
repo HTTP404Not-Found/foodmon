@@ -25,7 +25,7 @@ export function AddFlow({ onClose }: Props) {
   const [step, setStep] = useState<Step>("camera");
   const [source, setSource] = useState<Blob | null>(null);
   const [cut, setCut] = useState<CutoutResult | null>(null);
-  const [form, setForm] = useState<FormValues>({ name: "", category: "unsure", tags: [], note: "" });
+  const [form, setForm] = useState<FormValues>({ name: "", category: "unsure", tags: [], note: "", taste: null });
   const [askLeave, setAskLeave] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -42,6 +42,7 @@ export function AddFlow({ onClose }: Props) {
         category: form.category,
         tags: form.tags,
         note: form.note,
+        ...(form.taste ? { taste: form.taste } : {}),
         cutout: cut.blob,
         cutoutW: cut.w,
         cutoutH: cut.h,

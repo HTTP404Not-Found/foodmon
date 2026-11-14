@@ -133,6 +133,22 @@ describe("修改", () => {
 });
 
 describe("好不好吃與圖鑑星星", () => {
+  it("新增時就可以帶好不好吃：存進資料庫、重啟後仍在；沒選則不會寫入欄位", async () => {
+    const withTaste = await addFood({ ...sample(), name: "牛肉麵", taste: "good" });
+    expect(withTaste.taste).toBe("good");
+    expect((await getFood(withTaste.id))!.taste).toBe("good");
+    const bad = await addFood({ ...sample(), name: "難吃的麵", taste: "bad" });
+    expect((await getFood(bad.id))!.taste).toBe("bad");
+    const without = await addFood({ ...sample(), name: "還沒吃" });
+    expect("taste" in (await getFood(without.id))!).toBe(false);
+  });
+
+  it("新增時帶了不合法的好不好吃會被拒絕，且不會留下半筆資料", async () => {
+    const before = (await getAllFoods()).length;
+    await expect(addFood({ ...sample(), taste: "yummy" as never })).rejects.toThrow(ValidationError);
+    expect((await getAllFoods()).length).toBe(before);
+  });
+
   it("新增時沒有評價；設定後存進同一筆，清除後欄位會被移除", async () => {
     const rec = await addFood(sample());
     expect(rec.taste).toBeUndefined();

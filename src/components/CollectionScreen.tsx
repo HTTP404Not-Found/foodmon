@@ -134,7 +134,7 @@ export function CollectionScreen() {
                           aria-label={`${f.name}，${categoryLabel(f.category)}，${f.taste ? TASTE[f.taste].label : "尚未評價"}`}
                         >
                           <div class="wall-art">
-                            <Sticker src={cutoutUrl(f)} alt="" />
+                            <Sticker src={cutoutUrl(f)} alt="" class="fill" />
                           </div>
                           <Stars taste={f.taste} />
                           <span class="ribbon" data-cat={f.category} data-testid="wall-ribbon" title={f.name}>
