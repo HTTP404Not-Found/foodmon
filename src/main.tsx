@@ -1,9 +1,11 @@
 import "leaflet/dist/leaflet.css";
 import { render } from "preact";
 import { App } from "./App";
+import { startRewardsSync } from "./rewards/sync";
 import { initStore } from "./store";
 import "./styles.css";
 
+startRewardsSync();
 initStore();
 render(<App />, document.getElementById("app")!);
 

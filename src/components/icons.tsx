@@ -98,3 +98,35 @@ export const IconFork = (p: P) => (
     <path d="M17 3c-2 2-3 4.5-3 7.5 0 1.4.9 2.5 3 2.5V21" />
   </svg>
 );
+
+export const IconTask = (p: P) => (
+  <svg {...base} {...p}>
+    <rect x="4" y="3.5" width="16" height="17" rx="3" />
+    <path d="m8.5 9 1.6 1.6L13 7.8M8.5 15.5h7" />
+  </svg>
+);
+export const IconGift = (p: P) => (
+  <svg {...base} {...p}>
+    <rect x="3.5" y="9" width="17" height="11" rx="2" />
+    <path d="M3.5 13h17M12 9v11" />
+    <path d="M12 9C9.5 8 8 6.5 8.8 5.2 10 3.6 12 5.8 12 9Zm0 0c2.5-1 4-2.5 3.2-3.8C14 3.6 12 5.8 12 9Z" />
+  </svg>
+);
+export const IconTrophy = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M8 4h8v5a4 4 0 0 1-8 0V4Z" />
+    <path d="M8 6H4.5c0 3 1.5 4.5 3.6 4.8M16 6h3.5c0 3-1.5 4.5-3.6 4.8M12 13v4M8.5 20h7M10 17h4" />
+  </svg>
+);
+export const IconLock = (p: P) => (
+  <svg {...base} {...p}>
+    <rect x="5" y="11" width="14" height="9" rx="2" />
+    <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+  </svg>
+);
+export const IconCoin = (p: P) => (
+  <svg {...base} {...p}>
+    <circle cx="12" cy="12" r="8.5" />
+    <path d="M12 7.5v9M9.5 10c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2-1.1 1.8-2.5 2-2.5.8-2.5 2 1.1 2 2.5 2 2.5-.8 2.5-2" />
+  </svg>
+);

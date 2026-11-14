@@ -1,5 +1,5 @@
 // 端對端測試：在真實 Chrome（headless、手機尺寸）上跑完整流程。
-// 用法：node e2e/run.mjs [core|denied|poor|failure|all]   （預設 all）
+// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|all]   （預設 all）
 // 需先 npm run build；若 4173 沒有伺服器，會自動啟動 vite preview。
 import { chromium } from "playwright-core";
 import { spawn, execFileSync } from "node:child_process";
@@ -26,6 +26,8 @@ const FOOD1 = path.join(TMP, "food1.jpg");
 const FOOD2 = path.join(TMP, "food2.jpg");
 if (!fs.existsSync(FOOD1)) execFileSync("python3", ["-I", path.join(ROOT, "e2e/gen-image.py"), FOOD1, "7"]);
 if (!fs.existsSync(FOOD2)) execFileSync("python3", ["-I", path.join(ROOT, "e2e/gen-image.py"), FOOD2, "21"]);
+const FOOD3 = path.join(TMP, "food3.jpg");
+if (!fs.existsSync(FOOD3)) execFileSync("python3", ["-I", path.join(ROOT, "e2e/gen-image.py"), FOOD3, "33"]);
 
 // ---------- 小工具 ----------
 const results = [];
@@ -104,7 +106,7 @@ async function launch({ dir, geo = GEO, grant = true, sw = "allow" } = {}) {
   const page = ctx.pages()[0] ?? (await ctx.newPage());
   page.setDefaultTimeout(30_000);
   page.on("console", (m) => m.type() === "error" && (blockingModel ? net.expectedConsoleErrors : net.consoleErrors).push(m.text().slice(0, 200)));
-  page.on("pageerror", (e) => net.pageErrors.push(String(e.message).slice(0, 200)));
+  page.on("pageerror", (e) => net.pageErrors.push(`[${currentGroup}] ${String(e.message).slice(0, 200)} @ ${String(e.stack ?? "").split("\n").slice(1, 9).map((l) => l.trim().replace("http://localhost:4173/assets/", "").slice(0, 120)).join(" | ")}`));
   return { ctx, page, userDataDir };
 }
 
@@ -134,6 +136,7 @@ async function dbDump(page) {
                   originalType: f.original.type,
                   originalSize: f.original.size,
                   loc: f.location,
+                  taste: f.taste ?? null,
                   createdAt: f.createdAt,
                 }))
                 .sort((a, b) => b.createdAt - a.createdAt),
@@ -602,6 +605,757 @@ async function groupFailure() {
   await ctx.close();
 }
 
+
+// ===================================================================
+// 群組 5：任務與獎勵（跨日、時鐘、成就、兌換、核銷、退點、履約、故障、重啟、遷移）
+// ===================================================================
+// 時間控制：只位移 Date（不動計時器），所以可以模擬「換日」「調回時鐘」而不影響 App 的逾時邏輯。
+const TIME_SHIM = () => {
+  const RD = Date;
+  const real = RD.now.bind(RD);
+  let off = 0;
+  try {
+    off = Number(localStorage.getItem("__e2e_off") || 0);
+  } catch {}
+  class FD extends RD {
+    constructor(...a) {
+      if (a.length === 0) super(real() + off);
+      else super(...a);
+    }
+    static now() {
+      return real() + off;
+    }
+  }
+  globalThis.Date = FD;
+  globalThis.__e2eSetNow = (ms) => {
+    off = ms - real();
+    try {
+      localStorage.setItem("__e2e_off", String(off));
+    } catch {}
+  };
+  // 模擬獎勵資料庫故障（只影響 food-dex-rewards；食物資料庫不受影響）
+  const open = indexedDB.open.bind(indexedDB);
+  indexedDB.open = (name, ...rest) => {
+    if (name === "food-dex-rewards" && localStorage.getItem("__e2e_rdb_fail")) throw new DOMException("simulated failure", "UnknownError");
+    return open(name, ...rest);
+  };
+};
+
+const setNow = (page, iso) => page.evaluate((ms) => window.__e2eSetNow(ms), Date.parse(iso));
+
+async function rdbDump(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const r = indexedDB.open("food-dex-rewards");
+        r.onerror = () => reject(r.error);
+        r.onsuccess = () => {
+          const db = r.result;
+          const names = [...db.objectStoreNames];
+          const out = {};
+          const tx = db.transaction(names);
+          let n = names.length;
+          names.forEach((nm) => {
+            const q = tx.objectStore(nm).getAll();
+            q.onsuccess = () => {
+              out[nm] = q.result;
+              if (--n === 0) {
+                db.close();
+                resolve(out);
+              }
+            };
+          });
+        };
+      }),
+  );
+}
+
+async function groupRewards() {
+  currentGroup = "rewards";
+  console.log("\n[rewards] 任務與獎勵");
+  const dir = fs.mkdtempSync(path.join(TMP, "prof-rw-"));
+  let { ctx, page } = await launch({ dir });
+  await ctx.addInitScript(TIME_SHIM);
+  page.setDefaultTimeout(30_000);
+  // 點數：分頁畫面右上角的小標籤（points-balance），或「收藏點數」頁的大數字（balance-num）
+  const balance = async () => {
+    const el = page.locator(`${T("points-balance")}, ${T("balance-num")}`).first();
+    await el.waitFor();
+    return Number(((await el.textContent()) ?? "").replace(/[^\d-]/g, ""));
+  };
+  const visit = async (hash, sel) => {
+    await goHash(page, hash);
+    await page.waitForSelector(sel);
+  };
+  const quest = (id, day = "2026-11-15") => `${T("quest")}[data-quest="${id}"][data-day="${day}"]`;
+  const toastWith = (text) => page.waitForSelector(`${T("toast")}:has-text("${text}")`, { timeout: 15000 });
+  const addFood = async (file, name) => {
+    await toPreview(page, file);
+    await fillFormAndGoLocation(page, { name });
+    await page.waitForSelector(T("loc-ready"), { timeout: 20000 });
+    await page.click(T("save-btn"));
+    await page.waitForSelector(T("success-modal"));
+    await page.click(T("success-close"));
+  };
+  const bodyText = () => page.evaluate(() => document.body.innerText);
+
+  // 固定「現在」= 2026-11-15 10:00（台北）
+  await page.goto(BASE);
+  await page.waitForSelector(T("screen-map"));
+  await setNow(page, "2026-11-15T10:00:00+08:00");
+  await page.reload();
+  await page.waitForSelector(T("screen-map"));
+
+  await test("空白狀態：任務 4 個且進度為 0、點數 0、沒有徽章；點數／票券頁顯示空白狀態", async () => {
+    await page.click(T("nav-quests"));
+    await page.waitForSelector(T("quest-list"));
+    eq(await page.locator(T("quest")).count(), 4, "每日任務數");
+    for (const st of await page.locator(T("quest")).evaluateAll((els) => els.map((e) => e.dataset.state))) eq(st, "progress", "初始狀態");
+    eq(await balance(), 0, "點數");
+    eq(await page.locator(T("quest-badge")).count(), 0, "沒有徽章");
+    assert(/13 小時|14 小時/.test(await page.textContent(T("reset-countdown"))), "重置倒數約 14 小時（台北 10:00 → 隔天 00:00）");
+    assert((await page.textContent(T("reset-line"))).includes("台北時間"), "標示重置時區");
+    await shot(page, "r01-quests-empty");
+    await visit("/points", T("screen-points"));
+    await page.waitForSelector(T("empty-state"));
+    await visit("/wallet", T("screen-wallet"));
+    await page.waitForSelector(T("empty-state"));
+  }, page);
+
+  await test("新增第一道美食：既有流程照常（地圖 pin）＋提示任務完成與解鎖成就＋徽章 2", async () => {
+    await visit("/map", T("screen-map"));
+    await addFood(FOOD1, "巷口牛肉麵");
+    await page.waitForSelector('.food-pin[title="巷口牛肉麵"]');
+    await toastWith("任務完成");
+    await toastWith("解鎖成就：第一口");
+    eq((await page.textContent(T("quest-badge"))).trim(), "2", "徽章（今日第一口＋嚐鮮時間）");
+    eq((await page.textContent(T("food-count"))).trim(), "1 道美食", "計數");
+    await shot(page, "r02-after-first-save");
+  }, page);
+
+  await test("任務頁：進度與狀態與資料一致（可領取 2、進行中 2），點數 20（成就獎勵）", async () => {
+    await visit("/quests", T("quest-list"));
+    eq(await page.getAttribute(quest("collect-1"), "data-state"), "claimable", "今日第一口");
+    eq(await page.getAttribute(quest("new-name-1"), "data-state"), "claimable", "嚐鮮時間");
+    eq(await page.getAttribute(quest("collect-3"), "data-state"), "progress", "美食收集家");
+    eq((await page.textContent(`${quest("collect-3")} ${T("quest-progress")}`)).trim(), "1/3", "收集家進度");
+    eq((await page.textContent(`${quest("places-2")} ${T("quest-progress")}`)).trim(), "1/2", "不同地點進度");
+    eq(await balance(), 20, "點數");
+    const d = await rdbDump(page);
+    eq(d.events.length, 1, "事件數");
+    assert(d.events[0].valid && d.events[0].newName && d.events[0].gpsOk, "事件判定");
+    assert(!JSON.stringify(d).includes("牛肉麵"), "資料庫沒有存名稱明文");
+    await shot(page, "r03-quests-claimable");
+  }, page);
+
+  await test("領取：連點兩下只入帳一次；已領取後按鈕變為「已領取」；重新整理後仍是已領取", async () => {
+    await page.dblclick(`${quest("new-name-1")} ${T("quest-claim")}`);
+    await page.waitForSelector(`${quest("new-name-1")}[data-state="claimed"]`);
+    await page.click(`${quest("collect-1")} ${T("quest-claim")}`);
+    await page.waitForSelector(`${quest("collect-1")}[data-state="claimed"]`);
+    await toastWith("領取成功");
+    eq(await balance(), 45, "20 + 15 + 10");
+    await page.reload();
+    await page.waitForSelector(`${quest("collect-1")}[data-state="claimed"]`);
+    assert(await page.locator(`${quest("collect-1")} ${T("quest-claimed")}`).isDisabled(), "已領取按鈕不可按");
+    const d = await rdbDump(page);
+    const idems = d.ledger.map((e) => e.idem).sort();
+    eq(idems, ["ach:first-collect", "quest:2026-11-15:collect-1", "quest:2026-11-15:new-name-1"], "每個獎勵只入帳一次");
+    eq(d.ledger.at(-1).balanceAfter, d.ledger.reduce((n, e) => n + e.amount, 0), "餘額 = 流水帳加總");
+    eq(await page.locator(T("quest-badge")).count(), 0, "徽章消失");
+  }, page);
+
+  await test("重複照片：仍存進圖鑑，但不計入任務並說明原因", async () => {
+    await visit("/map", T("screen-map"));
+    await addFood(FOOD1, "牛肉麵二號");
+    await toastWith("不計入任務：同一張照片");
+    eq((await page.textContent(T("food-count"))).trim(), "2 道美食", "圖鑑仍收下這筆");
+    await visit("/quests", T("quest-list"));
+    eq((await page.textContent(`${quest("collect-3")} ${T("quest-progress")}`)).trim(), "1/3", "進度沒有增加");
+    assert((await page.textContent(T("not-counted"))).includes("同一張照片"), "顯示不計入原因");
+    const d = await rdbDump(page);
+    eq(d.events.length, 2, "兩個事件");
+    eq(d.events.filter((e) => e.valid).length, 1, "只有一個有效");
+    eq(d.events.find((e) => !e.valid).invalidReason, "dup-image", "原因");
+    await shot(page, "r04-dup-not-counted");
+  }, page);
+
+  await test("不同地點：GPS 換到 3 公里外再新增 → 「走出舒適圈」完成（先不領，留給換日測試）", async () => {
+    await ctx.setGeolocation(GEO2);
+    await visit("/map", T("screen-map"));
+    await addFood(FOOD2, "珍珠奶茶");
+    await visit("/quests", T("quest-list"));
+    eq(await page.getAttribute(quest("places-2"), "data-state"), "claimable", "不同地點");
+    eq((await page.textContent(`${quest("places-2")} ${T("quest-progress")}`)).trim(), "2/2", "進度");
+    eq((await page.textContent(`${quest("collect-3")} ${T("quest-progress")}`)).trim(), "2/3", "收集家");
+    eq(await page.getAttribute(quest("new-name-1"), "data-state"), "claimed", "嚐鮮仍是已領取（同一天不會再領）");
+  }, page);
+
+  await test("成就頁：已解鎖／未解鎖、進度與篩選", async () => {
+    await visit("/achievements", T("ach-list"));
+    eq((await page.textContent(T("ach-summary"))).trim(), "已解鎖 1/10", "摘要");
+    eq(await page.getAttribute(`${T("ach")}[data-ach="first-collect"]`, "data-unlocked"), "true", "第一口");
+    eq(await page.getAttribute(`${T("ach")}[data-ach="collect-5"]`, "data-unlocked"), "false", "小有收穫");
+    eq((await page.textContent(`${T("ach")}[data-ach="collect-5"] ${T("ach-progress")}`)).trim(), "2/5", "進度");
+    eq((await page.textContent(`${T("ach")}[data-ach="places-3"] ${T("ach-progress")}`)).trim(), "2/3", "地點進度");
+    await page.click(T("ach-filter-unlocked"));
+    eq(await page.locator(T("ach")).count(), 1, "已解鎖篩選");
+    await page.click(T("ach-filter-locked"));
+    eq(await page.locator(T("ach")).count(), 9, "未解鎖篩選");
+    await page.click(T("ach-filter-all"));
+    await shot(page, "r05-achievements");
+  }, page);
+
+  await test("獎勵中心：活動已結束／尚未開始／已兌換完畢／點數不足的狀態與按鈕", async () => {
+    await visit("/rewards", T("reward-list"));
+    const av = (id) => page.getAttribute(`${T("reward-card")}[data-reward="${id}"]`, "data-avail");
+    eq(await av("demo-event-ended"), "ended", "已結束");
+    eq(await av("demo-event-upcoming"), "not-started", "尚未開始");
+    eq(await av("demo-souvenir-soldout"), "sold-out", "已兌換完畢");
+    eq(await av("demo-coupon-dumpling"), "insufficient", "點數不足（45 < 60）");
+    assert((await page.textContent(T("demo-banner"))).includes("示範資料"), "標示示範資料");
+    for (const [id, text] of [["demo-event-ended", "活動已結束"], ["demo-event-upcoming", "活動尚未開始"], ["demo-souvenir-soldout", "已兌換完畢"]]) {
+      await visit(`/rewards/${id}`, T("screen-reward-detail"));
+      await page.waitForSelector(`${T("redeem-btn")}:disabled`);
+      eq((await page.textContent(T("redeem-btn"))).trim(), text, `${id} 按鈕文字`);
+    }
+    await visit("/rewards/demo-coupon-dumpling", T("screen-reward-detail"));
+    await page.waitForSelector(`${T("redeem-btn")}:disabled`);
+    assert((await page.textContent(T("avail-note"))).includes("還差 15 點"), "顯示還差多少點");
+    for (const k of ["fact-merchant", "fact-outlets", "fact-cost", "fact-stock", "fact-event"]) assert((await page.textContent(T(k))).trim().length > 0, `${k} 有內容`);
+    await shot(page, "r06-reward-detail-insufficient");
+  }, page);
+
+  await test("示範工具加點：+100 點，帳本對帳通過，點數明細出現「調整」", async () => {
+    await visit("/demo", T("screen-demo"));
+    await page.click(T("demo-grant"));
+    await toastWith("已加 100 點");
+    await visit("/points", T("ledger"));
+    eq(await balance(), 145, "點數");
+    eq(await page.locator(`${T("ledger-row")}[data-type="adjust"]`).count(), 1, "調整紀錄");
+    assert((await page.textContent(T("ledger-check"))).includes("通過"), "對帳通過");
+    await shot(page, "r07-points-ledger");
+  }, page);
+
+  let voucherId = "";
+  await test("兌換：連點確認只扣一次點、發出示範票券（代碼＋QR＋示範標示），庫存 -1", async () => {
+    await visit("/rewards/demo-coupon-dumpling", T("screen-reward-detail"));
+    await page.waitForSelector(`${T("redeem-btn")}:not(:disabled)`);
+    await page.click(T("redeem-btn"));
+    await page.waitForSelector(T("confirm-dialog"));
+    await page.dblclick(T("confirm-ok"));
+    await page.waitForSelector(T("screen-voucher"));
+    voucherId = await page.getAttribute(T("screen-voucher"), "data-id");
+    eq((await page.textContent(T("voucher-status"))).trim(), "未使用", "狀態");
+    assert(/^DEMO-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test((await page.textContent(T("voucher-code"))).trim()), "示範代碼格式");
+    assert((await page.locator(`${T("voucher-qr")} svg`).count()) === 1, "有 QR Code");
+    assert((await page.textContent(T("voucher-qr"))).includes("DEMO"), "QR 上有 DEMO 浮水印");
+    assert((await page.textContent(T("demo-banner"))).includes("不可在任何店家使用"), "票券標示不可使用");
+    const d = await rdbDump(page);
+    eq(d.redemptions.length, 1, "只有一張票券");
+    eq(d.ledger.filter((e) => e.type === "spend").length, 1, "只扣一次");
+    eq(d.ledger.at(-1).balanceAfter, 85, "餘額 145 - 60");
+    await visit("/rewards", T("reward-list"));
+    assert((await page.textContent(`${T("reward-card")}[data-reward="demo-coupon-dumpling"] ${T("reward-stock")}`)).includes("剩 19/20"), "庫存 19/20");
+    await shot(page, "r08-voucher");
+    await visit(`/wallet/${voucherId}`, T("screen-voucher"));
+  }, page);
+
+  await test("取消兌換並退點：點數退回、庫存回補、票券作廢、不能再取消", async () => {
+    await visit(`/wallet/${voucherId}`, T("screen-voucher"));
+    await page.click(T("cancel-redeem"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(`${T("voucher-status")}:has-text("已退點")`);
+    assert((await page.locator(T("cancel-redeem")).count()) === 0, "退點後沒有取消按鈕");
+    assert((await page.getAttribute(T("voucher-qr"), "class")).includes("dim"), "QR 變灰");
+    await visit("/points", T("ledger"));
+    eq(await balance(), 145, "退回 60 點");
+    eq(await page.locator(`${T("ledger-row")}[data-type="refund"]`).count(), 1, "退點紀錄");
+    await visit("/rewards", T("reward-list"));
+    assert((await page.textContent(`${T("reward-card")}[data-reward="demo-coupon-dumpling"] ${T("reward-stock")}`)).includes("剩 20/20"), "庫存回補");
+    const d = await rdbDump(page);
+    eq(d.ledger.at(-1).balanceAfter, d.ledger.reduce((n, e) => n + e.amount, 0), "帳本一致");
+  }, page);
+
+  await test("示範店家核銷：PIN 錯誤被拒；正確核銷成功；重複核銷被拒；已使用後不可取消", async () => {
+    await visit("/rewards/demo-coupon-dumpling", T("screen-reward-detail"));
+    await page.waitForSelector(`${T("redeem-btn")}:not(:disabled)`);
+    await page.click(T("redeem-btn"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(T("screen-voucher"));
+    voucherId = await page.getAttribute(T("screen-voucher"), "data-id");
+    await page.click(T("to-merchant"));
+    await page.waitForSelector(T("merchant-record"));
+    await page.fill(T("merchant-pin"), "0000");
+    await page.click(T("merchant-use"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("店家或 PIN 不正確")`);
+    await page.fill(T("merchant-pin"), "1111");
+    await page.click(T("merchant-use"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("核銷成功")`);
+    await page.click(T("merchant-use"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("已經使用過")`);
+    await visit(`/wallet/${voucherId}`, T("screen-voucher"));
+    eq((await page.textContent(T("voucher-status"))).trim(), "已使用", "狀態");
+    assert((await page.locator(T("cancel-redeem")).count()) === 0, "已使用不可取消");
+    const d = await rdbDump(page);
+    eq(d.redemptions.find((r) => r.id === voucherId).status, "used", "資料庫狀態");
+    await shot(page, "r09-voucher-used");
+  }, page);
+
+  await test("別家店家無法核銷這張券；查無代碼會提示", async () => {
+    await visit("/rewards/demo-coupon-drink", T("screen-reward-detail"));
+    await visit("/demo", T("screen-demo"));
+    await page.click(T("demo-grant"));
+    await visit("/rewards/demo-coupon-drink", T("screen-reward-detail"));
+    await page.waitForSelector(`${T("redeem-btn")}:not(:disabled)`);
+    await page.click(T("redeem-btn"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(T("screen-voucher"));
+    await page.click(T("to-merchant"));
+    await page.waitForSelector(T("merchant-record"));
+    await page.selectOption(T("merchant-select"), "m-steam"); // 這張是月見甜品工房的券
+    await page.fill(T("merchant-pin"), "1111");
+    await page.click(T("merchant-use"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("不屬於這間店家")`);
+    await page.fill(T("merchant-code"), "DEMO-ZZZZ-2222");
+    await page.click(T("merchant-lookup"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("查無此代碼")`);
+  }, page);
+
+  await test("紀念品：已兌換 → 待領取 → 已完成；全程沒有「已出貨」，也不蒐集收件資料", async () => {
+    await visit("/demo", T("screen-demo"));
+    await page.click(T("demo-grant"));
+    await page.click(T("demo-grant"));
+    await visit("/rewards/demo-souvenir-keychain", T("screen-reward-detail"));
+    assert((await page.locator("input, textarea").count()) === 0, "兌換頁沒有任何輸入欄位（不收地址／電話）");
+    assert((await page.textContent(T("screen-reward-detail"))).includes("沒有宅配"), "說明自取、無宅配");
+    await page.waitForSelector(`${T("redeem-btn")}:not(:disabled)`);
+    await page.click(T("redeem-btn"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(T("screen-voucher"));
+    const id = await page.getAttribute(T("screen-voucher"), "data-id");
+    eq((await page.textContent(T("voucher-status"))).trim(), "已兌換", "兌換後");
+    let texts = [await bodyText()];
+    await page.click(T("to-merchant"));
+    await page.waitForSelector(T("merchant-record"));
+    await page.selectOption(T("merchant-select"), "m-dex");
+    await page.fill(T("merchant-pin"), "4444");
+    assert(await page.locator(T("merchant-pickup")).isDisabled(), "未備妥前不能直接標記領取完成");
+    await page.click(T("merchant-ready"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("待領取")`);
+    texts.push(await bodyText());
+    await visit(`/wallet/${id}`, T("screen-voucher"));
+    eq((await page.textContent(T("voucher-status"))).trim(), "待領取", "備妥後");
+    assert((await page.locator(T("cancel-redeem")).count()) === 0, "備妥後不可取消");
+    await page.click(T("to-merchant"));
+    await page.waitForSelector(T("merchant-record"));
+    await page.selectOption(T("merchant-select"), "m-dex");
+    await page.fill(T("merchant-pin"), "4444");
+    await page.click(T("merchant-pickup"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("領取完成")`);
+    await visit(`/wallet/${id}`, T("screen-voucher"));
+    eq((await page.textContent(T("voucher-status"))).trim(), "已完成", "完成");
+    texts.push(await bodyText());
+    await visit("/wallet", T("wallet-list"));
+    eq(await page.getAttribute(`${T("wallet-row")}[data-id="${id}"]`, "data-view"), "done", "清單狀態");
+    texts.push(await bodyText());
+    assert(texts.every((t) => !t.includes("已出貨") && !t.includes("寄送中")), "任何畫面都沒有「已出貨」");
+    const d = await rdbDump(page);
+    const rec = d.redemptions.find((r) => r.id === id);
+    assert(!Object.keys(rec).some((k) => /address|phone|recipient|email|tel/i.test(k)), "票券沒有收件個資欄位");
+    await visit("/rewards/demo-souvenir-keychain", T("screen-reward-detail"));
+    await page.waitForSelector(`${T("redeem-btn")}:disabled`);
+    eq((await page.textContent(T("redeem-btn"))).trim(), "已達個人兌換上限", "每人限 1");
+    await shot(page, "r10-wallet-states");
+  }, page);
+
+  await test("跨日：換日後任務重置；昨天完成沒領的任務仍可領（只能領一次）", async () => {
+    await setNow(page, "2026-11-16T09:00:00+08:00");
+    await page.reload();
+    await visit("/quests", T("quest-list"));
+    for (const st of await page.locator(`${T("quest-list")} ${T("quest")}`).evaluateAll((els) => els.map((e) => [e.dataset.day, e.dataset.state])))
+      eq(st, ["2026-11-16", "progress"], "今天的任務全部重置為進行中");
+    await page.waitForSelector(T("yesterday-list"));
+    eq(await page.getAttribute(quest("places-2", "2026-11-15"), "data-state"), "claimable", "昨天的「走出舒適圈」");
+    eq((await page.textContent(T("quest-badge"))).trim(), "1", "徽章");
+    const before = await balance();
+    await page.click(`${quest("places-2", "2026-11-15")} ${T("quest-claim")}`);
+    await page.waitForSelector(T("yesterday-list"), { state: "detached" }).catch(() => {});
+    eq(await balance(), before + 25, "領到 25 點");
+    await shot(page, "r11-next-day");
+    const d = await rdbDump(page);
+    eq(d.ledger.filter((e) => e.idem === "quest:2026-11-15:places-2").length, 1, "只入帳一次");
+  }, page);
+
+  await test("超過領取期限：再隔天不再顯示昨天的任務；調回時鐘不能讓它們重新開放", async () => {
+    await setNow(page, "2026-11-18T09:00:00+08:00");
+    await page.reload();
+    await visit("/quests", T("quest-list"));
+    assert((await page.locator(T("yesterday-list")).count()) === 0, "沒有昨天區塊");
+    const ledgerBefore = (await rdbDump(page)).ledger.length;
+    await setNow(page, "2026-11-15T09:00:00+08:00"); // 使用者把裝置時間調回
+    await page.reload();
+    await visit("/quests", T("quest-list"));
+    await page.waitForSelector(T("clock-warn"));
+    assert((await page.textContent(T("reset-line"))).includes("2026/11/18"), "仍以有效時間（11/18）為準");
+    for (const day of await page.locator(T("quest")).evaluateAll((els) => els.map((e) => e.dataset.day))) eq(day, "2026-11-18", "任務日期");
+    eq(await page.locator(`${T("quest")}[data-state="claimable"]`).count(), 0, "沒有重新開放可領的任務");
+    eq((await rdbDump(page)).ledger.length, ledgerBefore, "沒有新增任何點數");
+    await shot(page, "r12-clock-rollback");
+  }, page);
+
+  await test("票券過期：超過效期顯示「已過期」且無法使用；調回時間也不會復活", async () => {
+    await setNow(page, "2026-12-20T09:00:00+08:00");
+    await page.reload();
+    await visit("/wallet", T("wallet-list"));
+    eq(await page.locator(`${T("wallet-row")}[data-view="expired"]`).count(), 1, "未使用的飲品券已過期");
+    eq(await page.locator(`${T("wallet-row")}[data-view="used"]`).count(), 1, "已使用的優惠券不變");
+    eq(await page.locator(`${T("wallet-row")}[data-view="done"]`).count(), 1, "已完成的紀念品不變");
+    await page.click(`${T("wallet-row")}[data-view="expired"]`);
+    await page.waitForSelector(T("screen-voucher"));
+    eq((await page.textContent(T("voucher-status"))).trim(), "已過期", "票券頁狀態");
+    assert((await page.locator(T("cancel-redeem")).count()) === 0, "過期不可退點");
+    const id = await page.getAttribute(T("screen-voucher"), "data-id");
+    eq(await page.locator(T("to-merchant")).count(), 0, "過期票券不提供前往核銷台的按鈕");
+    const code = (await page.textContent(T("voucher-code"))).trim();
+    await visit(`/merchant?code=${encodeURIComponent(code)}`, T("merchant-record")); // 直接輸入代碼：店家端必須自己擋下過期票券
+    await page.selectOption(T("merchant-select"), "m-moon");
+    await page.fill(T("merchant-pin"), "2222");
+    await page.click(T("merchant-use"));
+    await page.waitForSelector(`${T("merchant-result")}:has-text("已過期")`);
+    await setNow(page, "2026-11-15T09:00:00+08:00");
+    await page.reload();
+    await visit("/wallet", T("wallet-list"));
+    eq(await page.getAttribute(`${T("wallet-row")}[data-id="${id}"]`, "data-view"), "expired", "調回時間後仍是過期");
+  }, page);
+
+  await test("獎勵系統故障時：收藏流程照常存檔、任務頁顯示錯誤並可重試", async () => {
+    await page.evaluate(() => localStorage.setItem("__e2e_rdb_fail", "1"));
+    await page.reload();
+    await visit("/quests", T("rewards-error"));
+    assert((await page.textContent(T("rewards-error"))).includes("無法讀取"), "錯誤訊息");
+    assert((await page.textContent(T("rewards-error"))).includes("不受影響"), "說明收藏功能不受影響");
+    await visit("/collection", T("screen-collection"));
+    const before = await page.locator(T("wall-item")).count();
+    eq(before, 3, "圖鑑照常顯示（3 道）");
+    await visit("/map", T("screen-map"));
+    await addFood(FOOD3, "炸雞排");
+    await toastWith("收藏已儲存，但任務與獎勵暫時無法更新");
+    await visit("/collection", T("screen-collection"));
+    eq(await page.locator(T("wall-item")).count(), 4, "收藏確實存進圖鑑");
+    assert((await dbDump(page)).some((f) => f.name === "炸雞排"), "食物資料庫有這筆");
+    await visit("/quests", T("rewards-error"));
+    await page.evaluate(() => localStorage.removeItem("__e2e_rdb_fail"));
+    await page.click(T("rewards-retry"));
+    await page.waitForSelector(T("quest-list"));
+  }, page);
+
+  const snapshotState = async () => {
+    await visit("/points", T("balance-card"));
+    const bal = await balance();
+    await visit("/wallet", T("wallet-list"));
+    const rows = await page.locator(T("wallet-row")).evaluateAll((els) => els.map((e) => `${e.dataset.id}:${e.dataset.view}`).sort());
+    await visit("/achievements", T("ach-list"));
+    const ach = (await page.textContent(T("ach-summary"))).trim();
+    return { bal, rows, ach };
+  };
+
+  await test("重新啟動（關閉瀏覽器再開）：點數、票券狀態、成就都還在；補上先前失敗的收藏紀錄", async () => {
+    const before = await snapshotState();
+    await ctx.close();
+    ({ ctx, page } = await launch({ dir }));
+    await ctx.addInitScript(TIME_SHIM);
+    page.setDefaultTimeout(30_000);
+    await page.goto(BASE);
+    await page.waitForSelector(T("screen-map"));
+    const after = await snapshotState();
+    eq(after.bal, before.bal, "點數");
+    eq(after.rows, before.rows, "票券狀態");
+    eq(after.ach, before.ach, "成就");
+    const d = await rdbDump(page);
+    assert(d.events.some((e) => e.legacy), "啟動時補登了先前沒記到的「炸雞排」");
+    eq(d.events.length, 4, "4 筆食物都有事件");
+    eq(d.ledger.at(-1).balanceAfter, d.ledger.reduce((n, e) => n + e.amount, 0), "帳本一致");
+  }, page);
+
+  await test("升級遷移：只有食物資料、沒有獎勵資料庫 → 啟動後回填既有收藏、成就只發一次、食物不變", async () => {
+    const foodsBefore = await dbDump(page);
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const r = indexedDB.deleteDatabase("food-dex-rewards");
+          r.onsuccess = r.onerror = r.onblocked = () => resolve(0);
+        }),
+    );
+    await page.reload(); // 停留在上一個測試的 /achievements，所以用提示訊息判斷開機補登完成
+    await toastWith("已把既有的 4 筆收藏計入成就");
+    const d = await rdbDump(page);
+    eq(d.events.length, 4, "回填 4 筆事件");
+    assert(d.events.every((e) => e.legacy), "全部標記為回填");
+    eq(d.events.filter((e) => e.valid).length, 3, "重複照片那筆仍然無效");
+    // 只自動發「成就」；任務獎勵必須由使用者按「領取」才入帳（今天的 4 個任務因為回填的收藏而變成可領取）
+    eq(d.ledger.map((e) => e.idem), ["ach:first-collect"], "成就只發一次，任務獎勵不會自動入帳");
+    await visit("/quests", T("quest-list"));
+    eq(await page.locator(`${T("quest")}[data-state="claimable"]`).count(), 4, "今天的任務因既有收藏而可領取（需手動領取）");
+    await page.reload();
+    await visit("/map", T("screen-map"));
+    await page.waitForTimeout(1500);
+    eq((await rdbDump(page)).ledger.length, 1, "再次啟動不會重複發放");
+    const foodsAfter = await dbDump(page);
+    eq(foodsAfter.map((f) => [f.id, f.name, f.cutoutSize, f.originalSize]), foodsBefore.map((f) => [f.id, f.name, f.cutoutSize, f.originalSize]), "食物資料完全沒變");
+    await visit("/collection", T("screen-collection"));
+    eq(await page.locator(T("wall-item")).count(), 4, "圖鑑牆照常");
+  }, page);
+
+  await ctx.close();
+}
+
+// ===================================================================
+// 群組 6：圖鑑相簿（翻頁、版面、絲帶、星星、滑動）
+// ===================================================================
+// 為了快，直接把食物資料寫進 IndexedDB（等同「既有收藏」），不走 12 秒一筆的新增流程；
+// 新增流程本身已由 core 群組測過。
+async function seedFoods(page, specs) {
+  await page.evaluate(async (specs) => {
+    const png = (i) =>
+      new Promise((res) => {
+        const c = document.createElement("canvas");
+        c.width = 240;
+        c.height = 200;
+        const g = c.getContext("2d");
+        g.fillStyle = `hsl(${(i * 47) % 360} 65% 55%)`;
+        g.beginPath();
+        if (i % 3 === 0) g.ellipse(120, 105, 90, 70, 0, 0, Math.PI * 2);
+        else if (i % 3 === 1) g.roundRect(40, 30, 160, 140, 36);
+        else {
+          g.moveTo(120, 20);
+          g.lineTo(215, 175);
+          g.lineTo(25, 175);
+          g.closePath();
+        }
+        g.fill();
+        g.fillStyle = "#fff";
+        g.beginPath();
+        g.arc(95, 95, 10, 0, 7);
+        g.arc(145, 95, 10, 0, 7);
+        g.fill();
+        c.toBlob(res, "image/png");
+      });
+    const db = await new Promise((resolve, reject) => {
+      const r = indexedDB.open("food-dex");
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+    const base = Date.now() - 1_000_000;
+    const recs = [];
+    for (let i = 0; i < specs.length; i++) {
+      const sp = specs[i];
+      const b = await png(i);
+      recs.push({
+        id: crypto.randomUUID(),
+        name: sp.name,
+        category: sp.category,
+        tags: [],
+        note: "",
+        cutout: b,
+        cutoutW: 240,
+        cutoutH: 200,
+        original: b,
+        location: { lat: 25.03 + i * 0.01, lng: 121.56 + i * 0.01, accuracy: 20, source: "gps", at: base + i * 1000 },
+        coverage: 0.4,
+        ...(sp.taste ? { taste: sp.taste } : {}),
+        createdAt: base + i * 1000,
+        updatedAt: base + i * 1000,
+      });
+    }
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("foods", "readwrite");
+      recs.forEach((r) => tx.objectStore("foods").put(r));
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  }, specs);
+}
+
+async function groupAlbum() {
+  currentGroup = "album";
+  console.log("\n[album] 圖鑑相簿");
+  const dir = fs.mkdtempSync(path.join(TMP, "prof-album-"));
+  const { ctx, page } = await launch({ dir });
+  page.setDefaultTimeout(30_000);
+  await page.goto(BASE);
+  await page.waitForSelector(T("screen-map"));
+
+  const LONG = "超級無敵好吃的招牌紅燒牛肉麵加蛋加辣加酸菜加滷味拼盤";
+  const specs = [
+    { name: "紅燒牛肉麵", category: "staple" },
+    { name: "鹽酥雞", category: "snack" },
+    { name: "草莓蛋糕", category: "dessert" },
+    { name: "珍珠奶茶", category: "drink" },
+    { name: "芒果", category: "fruit" },
+    { name: LONG, category: "veggie" }, // 長名稱：絲帶不可超出格子
+    { name: "烤魚", category: "meat" }, // 第 7 筆
+    { name: "神秘小點", category: "other", taste: "bad" }, // 第 8 筆；已評價（舊資料升級後也能顯示）
+  ];
+  assert(LONG.length <= 40, "長名稱需符合 40 字上限");
+  await seedFoods(page, specs);
+  await page.reload();
+  await visitAlbum();
+
+  async function visitAlbum() {
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("album"));
+    await imagesLoaded(page, `${T("wall")} img`);
+  }
+  const indicator = async () => {
+    const el = page.locator(T("album-page-indicator"));
+    return [Number(await el.getAttribute("data-page")), Number(await el.getAttribute("data-pages"))];
+  };
+  const names = () => page.locator(T("wall-name")).allTextContents();
+
+  await test("相簿：每頁 2×3 共 6 格、第 1／2 頁、上一頁停用；計數是總數 8", async () => {
+    eq((await page.textContent(T("wall-count"))).trim(), "8 道", "總數");
+    eq(await indicator(), [1, 2], "頁碼");
+    eq(await page.locator(T("wall-item")).count(), 6, "第 1 頁有 6 筆");
+    assert(await page.locator(T("album-prev")).isDisabled(), "第 1 頁上一頁停用");
+    assert(await page.locator(T("album-next")).isEnabled(), "下一頁可按");
+    const boxes = await page.locator(T("wall-item")).evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [Math.round(r.x), Math.round(r.y)]));
+    eq(new Set(boxes.map((b) => b[0])).size, 2, "2 欄");
+    eq(new Set(boxes.map((b) => b[1])).size, 3, "3 列");
+    assert((await page.textContent(T("album-legend"))).includes("好吃＝1 星") && (await page.textContent(T("album-legend"))).includes("不好吃＝4 星"), "圖例說明星星規則");
+    await shot(page, "a01-album-page1");
+  }, page);
+
+  await test("版面：絲帶不超出格子（含 40 字長名稱）、依類別上色且各類別顏色不同、名稱完整保留", async () => {
+    const info = await page.locator(T("wall-item")).evaluateAll((items) =>
+      items.map((it) => {
+        const cell = it.getBoundingClientRect();
+        const rb = it.querySelector("[data-testid=wall-ribbon]");
+        const r = rb.getBoundingClientRect();
+        const nm = it.querySelector("[data-testid=wall-name]");
+        return { left: r.left >= cell.left - 4, right: r.right <= cell.right + 4, bg: getComputedStyle(rb).backgroundColor, text: nm.textContent, title: rb.title };
+      }),
+    );
+    for (const i of info) assert(i.left && i.right, `絲帶超出格子：${i.text}`);
+    eq(new Set(info.map((i) => i.bg)).size, 6, "6 個不同類別 → 6 種顏色");
+    assert(info.some((i) => i.text === LONG && i.title === LONG), "長名稱完整保留在文字與 title");
+    eq((await names())[0], "神秘小點", "預設新→舊");
+  }, page);
+
+  await test("翻頁：下一頁只剩 2 筆、空位不顯示；下一頁停用；上一頁回到第 1 頁", async () => {
+    await page.click(T("album-next"));
+    eq(await indicator(), [2, 2], "頁碼");
+    eq(await page.locator(T("wall-item")).count(), 2, "第 2 頁 2 筆");
+    eq(await page.locator(".album-cell.empty").evaluateAll((els) => els.map((e) => getComputedStyle(e).visibility)), ["hidden", "hidden", "hidden", "hidden"], "4 個空位都不可見");
+    assert(await page.locator(T("album-next")).isDisabled(), "最後一頁下一頁停用");
+    await shot(page, "a02-album-page2");
+    await page.click(T("album-prev"));
+    eq(await indicator(), [1, 2], "回第 1 頁");
+  }, page);
+
+  await test("滑動翻頁：向左滑到下一頁、向右滑回上一頁；滑動不會誤開詳情", async () => {
+    const box = await page.locator(".album-page").boundingBox();
+    const y = box.y + box.height / 2;
+    await page.mouse.move(box.x + box.width - 30, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 40, y, { steps: 8 });
+    await page.mouse.up();
+    eq(await indicator(), [2, 2], "向左滑 → 第 2 頁");
+    assert((await page.evaluate(() => location.hash)).includes("collection"), "沒有被當成點擊而開啟詳情");
+    await page.mouse.move(box.x + 40, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 30, y, { steps: 8 });
+    await page.mouse.up();
+    eq(await indicator(), [1, 2], "向右滑 → 第 1 頁");
+    assert((await page.evaluate(() => location.hash)).includes("collection"), "沒有誤開詳情");
+    // 短距離輕點仍是點擊
+    await page.locator(T("wall-item")).first().click();
+    await page.waitForSelector(T("screen-detail"));
+    await page.click(T("detail-back"));
+    await page.waitForSelector(T("album"));
+  }, page);
+
+  await test("從詳情頁返回：回到原本那一頁與排序", async () => {
+    await page.click(T("album-next"));
+    await page.locator(T("wall-item")).first().click();
+    await page.waitForSelector(T("screen-detail"));
+    await page.click(T("detail-back"));
+    await page.waitForSelector(T("album"));
+    eq(await indicator(), [2, 2], "仍在第 2 頁");
+    await page.click(T("album-prev"));
+  }, page);
+
+  await test("排序：改成名稱會回到第 1 頁且順序改變", async () => {
+    await page.click(T("album-next"));
+    await page.click(T("sort-name"));
+    eq(await indicator(), [1, 2], "換排序回第 1 頁");
+    const nm = await names();
+    const sorted = [...specs.map((x) => x.name)].sort((a, b) => a.localeCompare(b, "zh-Hant")).slice(0, 6);
+    eq(nm, sorted, "依名稱排序的前 6 筆");
+    await page.click(T("sort-new"));
+    eq((await names())[0], "神秘小點", "切回最新");
+  }, page);
+
+  await test("星星：已評價的舊資料正確顯示；其餘為灰色空星（尚未評價）", async () => {
+    const stars = await page.locator(`${T("wall-item")}`).evaluateAll((items) => items.map((it) => [it.querySelector("[data-testid=wall-name]").textContent, Number(it.querySelector("[data-testid=wall-stars]").dataset.stars)]));
+    eq(stars[0], ["神秘小點", 4], "不好吃 = 4 星");
+    for (const [n, c] of stars.slice(1)) eq(c, 0, `${n} 尚未評價`);
+    eq(await page.locator(T("wall-item")).first().locator(".star").count(), 4, "固定 4 格");
+  }, page);
+
+  await test("詳情頁設定好不好吃 → 圖鑑星星同步（好吃 1 星、不好吃 4 星、再點一次取消）；資料庫有存", async () => {
+    const id = (await dbDump(page)).find((f) => f.name === "烤魚").id;
+    await goHash(page, `/food/${id}`);
+    await page.waitForSelector(T("screen-detail"));
+    eq((await page.textContent(T("taste-label"))).trim(), "好不好吃：尚未評價", "初始");
+    await page.click(T("taste-good"));
+    await page.waitForSelector(`${T("taste-good")}[aria-pressed="true"]`);
+    eq((await dbDump(page)).find((f) => f.id === id).taste, "good", "資料庫：good");
+    await shot(page, "a03-detail-taste");
+    // 預設「最新」排序下，「烤魚」是第 2 新，在第 1 頁
+    const stars = async () => {
+      await goHash(page, "/collection");
+      await page.waitForSelector(T("album"));
+      return Number(await page.locator(`${T("wall-item")}[data-id="${id}"] ${T("wall-stars")}`).getAttribute("data-stars"));
+    };
+    eq(await stars(), 1, "好吃 → 1 星");
+    await goHash(page, `/food/${id}`);
+    await page.waitForSelector(T("screen-detail"));
+    await page.click(T("taste-bad"));
+    await page.waitForSelector(`${T("taste-bad")}[aria-pressed="true"]`);
+    eq(await stars(), 4, "不好吃 → 4 星");
+    await goHash(page, `/food/${id}`);
+    await page.waitForSelector(T("screen-detail"));
+    await page.click(T("taste-bad")); // 再點一次取消
+    await page.waitForSelector(`${T("taste-bad")}[aria-pressed="false"]`);
+    eq((await page.textContent(T("taste-label"))).trim(), "好不好吃：尚未評價", "取消後");
+    eq((await dbDump(page)).find((f) => f.id === id).taste, null, "資料庫：已清除");
+    eq(await stars(), 0, "取消 → 灰色空星");
+    await shot(page, "a04-album-after-taste");
+  }, page);
+
+  await test("刪除第 2 頁的項目：頁數隨之減少，不會停在不存在的頁", async () => {
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("album"));
+    if ((await indicator())[0] === 1) await page.click(T("album-next"));
+    eq(await indicator(), [2, 2], "先到第 2 頁");
+    for (let k = 0; k < 2; k++) {
+      await page.locator(T("wall-item")).first().click();
+      await page.waitForSelector(T("screen-detail"));
+      await page.click(T("detail-delete"));
+      await page.click(T("confirm-ok"));
+      await page.waitForSelector(T("album"));
+    }
+    eq((await page.textContent(T("wall-count"))).trim(), "6 道", "剩 6 道");
+    eq(await indicator(), [1, 1], "只剩 1 頁");
+    eq(await page.locator(T("wall-item")).count(), 6, "第 1 頁 6 筆");
+    assert(await page.locator(T("album-next")).isDisabled() && (await page.locator(T("album-prev")).isDisabled()), "兩個翻頁鈕都停用");
+  }, page);
+
+  await ctx.close();
+}
+
 // ===================================================================
 const group = process.argv[2] ?? "all";
 await ensureServer();
@@ -611,6 +1365,8 @@ try {
   if (group === "all" || group === "denied") await groupDenied();
   if (group === "all" || group === "poor") await groupPoor();
   if (group === "all" || group === "failure") await groupFailure();
+  if (group === "all" || group === "rewards") await groupRewards();
+  if (group === "all" || group === "album") await groupAlbum();
 
   currentGroup = "audit";
   console.log("\n[audit] 網路與隱私稽核（整個測試期間）");

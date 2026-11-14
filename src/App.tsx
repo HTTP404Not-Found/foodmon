@@ -3,52 +3,105 @@ import { AddFlow } from "./components/add/AddFlow";
 import { CollectionScreen } from "./components/CollectionScreen";
 import { Toaster } from "./components/common";
 import { DetailScreen } from "./components/DetailScreen";
-import { IconCamera, IconGrid, IconMap, IconPlus } from "./components/icons";
+import { IconCamera, IconGift, IconGrid, IconMap, IconPlus, IconTask } from "./components/icons";
 import { MapScreen } from "./components/MapScreen";
+import { DemoScreen } from "./components/rewards/DemoScreen";
+import { MerchantScreen } from "./components/rewards/MerchantScreen";
+import { PointsScreen } from "./components/rewards/PointsScreen";
+import { AchievementsScreen, QuestsScreen } from "./components/rewards/QuestsScreen";
+import { RewardDetail } from "./components/rewards/RewardDetail";
+import { RewardsScreen, WalletScreen } from "./components/rewards/RewardsScreen";
+import { VoucherScreen } from "./components/rewards/VoucherScreen";
 import { go, useRoute } from "./router";
+import { useSnapshot } from "./rewards/useRewards";
 
-type Tab = "map" | "collection";
+type Tab = "map" | "collection" | "quests" | "rewards";
+
+/** 這些路徑是「分頁根」，會顯示底部導覽列。 */
+const TAB_OF: Record<string, Tab> = {
+  map: "map",
+  collection: "collection",
+  quests: "quests",
+  achievements: "quests",
+  rewards: "rewards",
+  wallet: "rewards",
+};
 
 export function App() {
   const route = useRoute();
   const root = route.segments[0] ?? "map";
-  const lastTab = useRef<Tab>("map");
-  if (root === "map" || root === "collection") lastTab.current = root;
+  const sub = route.segments[1];
+  const lastRoot = useRef("map");
+  if (TAB_OF[root] && !sub) lastRoot.current = root;
 
-  const showTab: Tab = root === "add" || root === "food" ? lastTab.current : root === "collection" ? "collection" : "map";
-  const showNav = root === "map" || root === "collection";
+  const showNav = !!TAB_OF[root] && !sub;
+  const navTab: Tab = TAB_OF[showNav ? root : lastRoot.current] ?? "map";
+  const { snap } = useSnapshot();
+  const badge = snap?.claimableCount ?? 0;
 
-  const closeAdd = () => go(`/${lastTab.current}`, true);
+  const closeAdd = () => go(`/${lastRoot.current}`, true);
+
+  /** 目前要顯示的主畫面；新增流程是疊在上一個分頁畫面之上。 */
+  function screen(r: string, s: string | undefined) {
+    switch (r) {
+      case "food":
+        return <DetailScreen id={s ?? ""} key={s} />;
+      case "collection":
+        return <CollectionScreen />;
+      case "quests":
+        return <QuestsScreen />;
+      case "achievements":
+        return <AchievementsScreen />;
+      case "points":
+        return <PointsScreen />;
+      case "rewards":
+        return s ? <RewardDetail id={s} key={s} /> : <RewardsScreen />;
+      case "wallet":
+        return s ? <VoucherScreen id={s} key={s} /> : <WalletScreen />;
+      case "merchant":
+        return <MerchantScreen />;
+      case "demo":
+        return <DemoScreen />;
+      default:
+        return <MapScreen focusId={r === "map" ? (route.query.get("focus") ?? undefined) : undefined} />;
+    }
+  }
+
+  const base = root === "add" ? lastRoot.current : root;
 
   return (
     <div class="app">
-      {root === "food" ? (
-        <DetailScreen id={route.segments[1] ?? ""} key={route.segments[1]} />
-      ) : showTab === "collection" ? (
-        <CollectionScreen />
-      ) : (
-        <MapScreen focusId={root === "map" ? (route.query.get("focus") ?? undefined) : undefined} />
-      )}
+      {screen(base, root === "add" ? undefined : sub)}
 
       {root === "add" && <AddFlow onClose={closeAdd} />}
 
       {showNav && (
         <nav class="bottom-nav" aria-label="主要導覽">
-          <button class={showTab === "map" ? "on" : ""} onClick={() => go("/map")} data-testid="nav-map" aria-current={showTab === "map"}>
+          <button class={navTab === "map" ? "on" : ""} onClick={() => go("/map")} data-testid="nav-map" aria-current={navTab === "map"}>
             <IconMap />
             <span>地圖</span>
           </button>
-          <button class="fab" onClick={() => go("/add")} aria-label="新增美食" data-testid="fab">
-            {showTab === "collection" ? <IconPlus width={30} height={30} /> : <IconCamera width={28} height={28} />}
-          </button>
-          <button
-            class={showTab === "collection" ? "on" : ""}
-            onClick={() => go("/collection")}
-            data-testid="nav-collection"
-            aria-current={showTab === "collection"}
-          >
+          <button class={navTab === "collection" ? "on" : ""} onClick={() => go("/collection")} data-testid="nav-collection" aria-current={navTab === "collection"}>
             <IconGrid />
             <span>圖鑑</span>
+          </button>
+          <button class="fab" onClick={() => go("/add")} aria-label="新增美食" data-testid="fab">
+            {navTab === "map" ? <IconCamera width={28} height={28} /> : <IconPlus width={30} height={30} />}
+          </button>
+          <button class={navTab === "quests" ? "on" : ""} onClick={() => go("/quests")} data-testid="nav-quests" aria-current={navTab === "quests"}>
+            <span class="nav-ico">
+              <IconTask />
+              {badge > 0 && (
+                <i class="nav-badge" data-testid="quest-badge" aria-label={`${badge} 個任務可領取`}>
+                  {badge}
+                </i>
+              )}
+            </span>
+            <span>任務</span>
+          </button>
+          <button class={navTab === "rewards" ? "on" : ""} onClick={() => go("/rewards")} data-testid="nav-rewards" aria-current={navTab === "rewards"}>
+            <IconGift />
+            <span>獎勵</span>
           </button>
         </nav>
       )}

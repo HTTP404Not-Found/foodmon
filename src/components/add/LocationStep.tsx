@@ -6,7 +6,7 @@ import type { FoodLocation } from "../../types";
 import { formatCoord } from "../../ui";
 import { Banner } from "../common";
 import { IconBack, IconLocate } from "../icons";
-import { WORLD_VIEW, createMap, pinIcon } from "../leafletKit";
+import { WORLD_VIEW, createMap, disposeMap, pinIcon } from "../leafletKit";
 
 interface Props {
   name: string;
@@ -48,7 +48,7 @@ export function LocationStep({ name, cutout, saving, saveError, onBack, onSave }
     map.on("click", (e: L.LeafletMouseEvent) => place(e.latlng.lat, e.latlng.lng));
     return () => {
       stopRef.current?.();
-      map.remove();
+      disposeMap(map);
       mapRef.current = null;
       markerRef.current = null;
       circleRef.current = null;

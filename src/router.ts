@@ -18,6 +18,11 @@ export function useRoute(): Route {
   useEffect(() => {
     const h = () => setR(parse());
     addEventListener("hashchange", h);
+    // 第一次渲染到「訂閱」之間 hash 可能已經變了（例如剛載入就被導向）：補同步一次，內容相同就不重繪
+    setR((prev) => {
+      const n = parse();
+      return n.path === prev.path && n.query.toString() === prev.query.toString() ? prev : n;
+    });
     return () => removeEventListener("hashchange", h);
   }, []);
   return r;

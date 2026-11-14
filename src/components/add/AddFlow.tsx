@@ -46,6 +46,7 @@ export function AddFlow({ onClose }: Props) {
         cutoutW: cut.w,
         cutoutH: cut.h,
         original: cut.original,
+        coverage: cut.coverage,
         location: loc,
       });
       // 盡量要求瀏覽器「持久儲存」，降低資料被系統清除的機率（不保證成功）

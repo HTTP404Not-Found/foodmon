@@ -8,12 +8,14 @@ export interface ToastItem {
 
 let toasts: ToastItem[] = [];
 let nextId = 1;
+/** 同時最多顯示幾則提示；連續觸發時只留最新的，避免蓋住畫面（任務／成就提示不應打斷操作） */
+const MAX_VISIBLE = 3;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 
 export function toast(msg: string, kind: ToastItem["kind"] = "info", ms = 3200) {
   const t: ToastItem = { id: nextId++, msg, kind };
-  toasts = [...toasts, t];
+  toasts = [...toasts, t].slice(-MAX_VISIBLE);
   emit();
   setTimeout(() => {
     toasts = toasts.filter((x) => x.id !== t.id);

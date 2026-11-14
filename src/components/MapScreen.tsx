@@ -7,7 +7,7 @@ import { categoryLabel, type FoodRecord } from "../types";
 import { toast } from "../ui";
 import { EmptyState, Banner, Sticker } from "./common";
 import { IconFork, IconLocate } from "./icons";
-import { WORLD_VIEW, createMap, loadSavedView, meIcon, pinIcon, saveView } from "./leafletKit";
+import { WORLD_VIEW, createMap, disposeMap, loadSavedView, meIcon, pinIcon, saveView } from "./leafletKit";
 
 interface Props {
   focusId?: string;
@@ -57,7 +57,7 @@ export function MapScreen({ focusId }: Props) {
     }
     return () => {
       stopLocate.current?.();
-      map.remove();
+      disposeMap(map);
       mapRef.current = null;
       markers.current.clear();
     };

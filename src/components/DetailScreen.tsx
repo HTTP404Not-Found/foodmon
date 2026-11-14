@@ -2,11 +2,11 @@ import L from "leaflet";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { go } from "../router";
 import { cutoutUrl, removeFood, replaceCutout, updateFood, useFoods, ValidationError } from "../store";
-import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS, categoryLabel, type FoodRecord } from "../types";
+import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS, TASTE, categoryLabel, type FoodRecord, type Taste } from "../types";
 import { formatCoord, formatDate, toast } from "../ui";
 import { ConfirmDialog, EmptyState, Sticker } from "./common";
 import { IconBack, IconMap, IconPin, IconRefresh, IconTrash } from "./icons";
-import { createMap, pinIcon } from "./leafletKit";
+import { createMap, disposeMap, pinIcon } from "./leafletKit";
 import { ProcessingView } from "./add/ProcessingView";
 
 function MiniMap({ food }: { food: FoodRecord }) {
@@ -26,7 +26,7 @@ function MiniMap({ food }: { food: FoodRecord }) {
     mapRef.current = map;
     layerRef.current = L.layerGroup().addTo(map);
     return () => {
-      map.remove();
+      disposeMap(map);
       mapRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -128,6 +128,13 @@ export function DetailScreen({ id }: { id: string }) {
       toast((e as Error).message, "error");
     }
   }
+  async function setTaste(t: Taste | null) {
+    try {
+      await updateFood(f.id, { taste: t });
+    } catch (e) {
+      toast((e as Error).message, "error");
+    }
+  }
   async function toggleTag(t: string) {
     const tags = f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t];
     try {
@@ -220,6 +227,26 @@ export function DetailScreen({ id }: { id: string }) {
               </button>
             ))}
           </div>
+        </div>
+
+        <div class="field">
+          <span class="label" data-testid="taste-label">
+            好不好吃：{f.taste ? TASTE[f.taste].label : "尚未評價"}
+          </span>
+          <div class="chips">
+            {(["good", "bad"] as const).map((t) => (
+              <button
+                key={t}
+                class={`chip-btn ${f.taste === t ? "on" : ""}`}
+                aria-pressed={f.taste === t}
+                onClick={() => setTaste(f.taste === t ? null : t)}
+                data-testid={`taste-${t}`}
+              >
+                {TASTE[t].label}（{"★".repeat(TASTE[t].stars)}）
+              </button>
+            ))}
+          </div>
+          <p class="meta">星星會顯示在圖鑑相簿；再點一次可取消評價。</p>
         </div>
 
         <div class="field">

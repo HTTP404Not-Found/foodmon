@@ -7,8 +7,9 @@
 > 1. **沒有後端、沒有帳號、沒有金鑰。** 圖片與位置只存在這支裝置的瀏覽器（IndexedDB）裡。
 > 2. **去背在你的瀏覽器內執行**（模型隨專案一起部署，不連 IMG.LY 或任何 CDN）。
 > 3. 執行時**唯一**的第三方連線是 `tile.openstreetmap.org`（地圖底圖，你已同意），只會帶 z/x/y 圖磚座標，**不會帶圖片或你的位置資料**。
+> 4. **「任務與獎勵」是純前端示範版**：點數與票券存在使用者自己的瀏覽器，**任何人都能自己改**；店家與優惠**全是虛構的示範資料**，沒有任何真實合作。要發有真實價值的獎勵，必須先建好後端（見 [BACKEND-SPEC](docs/BACKEND-SPEC.md)，**尚未實作**）。
 
-文件索引：[影片分析與功能對照表](docs/VIDEO-ANALYSIS.md)・[測試報告](docs/TEST-REPORT.md)
+文件索引：[影片分析與功能對照表](docs/VIDEO-ANALYSIS.md)・[測試報告](docs/TEST-REPORT.md)・[任務與獎勵設計](docs/REWARDS-DESIGN.md)・[管理方式](docs/ADMIN.md)・[正式上線後端規格](docs/BACKEND-SPEC.md)
 
 ---
 
@@ -29,15 +30,21 @@
 | 取得 GPS 位置、精度分級（良好 ≤50 m／普通 ≤150 m／不足 >150 m） | ✅ | ✅ 精度 ±20 m 與 ±1500 m（模擬） | 真實 GPS 行為、室內精度 |
 | 定位被拒／失敗 → 手動選點（點地圖或拖曳圖釘） | ✅ | ✅ 權限被拒 → 手動選點 → 儲存為 `manual` | iOS Safari 的權限提示與「重設權限」流程 |
 | 儲存後在地圖上的目前位置顯示美食圖釘 | ✅ | ✅ | 真實 OSM 底圖（見下） |
-| 圖鑑牆（去背圖＋名稱、點進詳情、排序） | ✅ | ✅ | — |
+| 圖鑑相簿（筆記本風格：活頁環、貼紙感去背圖、依類別上色的名稱絲帶、每頁 2×3 翻頁與滑動、點進詳情、排序） | ✅ | ✅ 版面、翻頁、滑動、長名稱、返回記住頁碼、刪除後頁數（桌面 Chrome 手機尺寸，滑動以滑鼠拖曳模擬） | 真機觸控滑動手感、小螢幕（高度 <800 px）需要捲動才看到翻頁鈕 |
 | 改名／刪除後，圖鑑牆、地圖、詳情、資料庫同步 | ✅ | ✅ | — |
+| 「好不好吃」評價（詳情頁設定，選填）→ 圖鑑星星（**依你指定：好吃＝1 星、不好吃＝4 星**；未評價＝灰色空星） | ✅ | ✅ 設定／取消／資料庫／相簿同步；舊資料沒有此欄位也正常 | 規則是否符合你的本意（見下方說明） |
 | 空狀態（地圖、圖鑑牆） | ✅ | ✅ | — |
 | 重新啟動後資料仍在 | ✅ | ✅ 關閉瀏覽器再用同一個設定檔開啟 | iOS Safari 儲存清除政策（見「已知限制」） |
 | 離線開啟 App、離線重新去背 | ✅ | ✅ | 真機 PWA 安裝後的離線行為 |
 | 隱私稽核（不連第三方、圖磚只帶 z/x/y） | ✅ | ✅ 全程攔截並記錄所有外連 | 真實 OSM 圖磚載入與 Referer 是否被接受 |
 | 安裝到主畫面（PWA manifest + Service Worker） | ✅ | 僅驗證 SW 啟用與快取 | 真機「加入主畫面」、全螢幕外觀 |
+| 每日探索任務（4 個；台北時間每日 00:00 重置；跨日、領取、不重複領取） | ✅ | ✅ 單元＋真瀏覽器（含雙擊領取、換日、調回時鐘） | 真機長時間使用 |
+| 成就（10 個）與收藏點數、點數明細（獲得／兌換／退點／調整，可對帳） | ✅ | ✅ 解鎖只發一次、餘額不為負、帳本一致 | — |
+| 獎勵中心：優惠券／限時折扣／合作兌換活動（**示範資料**）：兌換→扣點→發示範票券→示範核銷 | ✅ | ✅ 連點只扣一次、庫存、已結束／未開始／售罄／點數不足、重複核銷被拒、取消退點 | **真實店家與後端核銷：沒有做** |
+| 紀念收藏品（鑰匙圈、貼紙；自取，狀態：已兌換→待領取→已完成） | ✅ | ✅ 沒有「已出貨」、沒有收件資料欄位 | **真實物流／寄送：沒有做** |
+| 獎勵系統故障時收藏流程照常；既有收藏升級後回填 | ✅ | ✅ 注入資料庫故障、刪除獎勵資料庫後重啟 | — |
 
-**不在這個版本裡的東西**（影片有，但我刻意沒做，或做不了）：XP／金幣／寵物包／稀有度／小遊戲／廣告、即時「偵測到貓」的相機提示、**反向地理編碼（街道名稱）**（會把位置送到第三方，你沒同意）、地圖標記聚合、帳號與雲端同步、匯出／匯入備份、去背邊緣微調滑桿。詳見 [功能對照表](docs/VIDEO-ANALYSIS.md)。
+**不在這個版本裡的東西**（影片有，但我刻意沒做，或做不了）：寵物包／稀有度／小遊戲／廣告（點數、任務、成就為你後來要求新增，見上表；它們不是影片裡那套 XP／金幣系統的還原）、即時「偵測到貓」的相機提示、**反向地理編碼（街道名稱）**（會把位置送到第三方，你沒同意）、地圖標記聚合、帳號與雲端同步、匯出／匯入備份、去背邊緣微調滑桿。詳見 [功能對照表](docs/VIDEO-ANALYSIS.md)。
 
 ---
 
@@ -52,8 +59,8 @@ npm run preview      # 以 http://localhost:4173 提供 dist/
 ```
 
 - 開發模式：`npm run dev`（`http://localhost:5173`，同網段可用 `http://<電腦IP>:5173`）。開發模式**不註冊 Service Worker**。
-- 單元測試：`npm test`（28 個，vitest + fake-indexeddb）。
-- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 2 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure`。
+- 單元測試：`npm test`（133 個，vitest + fake-indexeddb）。
+- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 3–4 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure|rewards|album`。
 - 部署：把 `dist/` 放到任何**靜態、HTTPS** 主機即可（`base` 為 `./`，可放在子路徑）。
 
 ### 在手機上試用（重要）
@@ -75,6 +82,7 @@ npm run preview      # 以 http://localhost:4173 提供 dist/
 | 地圖 | Leaflet 1.9 + OpenStreetMap 官方圖磚（已顯示 © OpenStreetMap contributors） |
 | 去背 | `@imgly/background-removal` 1.4.5（IS-Net small 量化模型 ≈44 MB），經 onnxruntime-web 在瀏覽器內推論（WASM、單執行緒 SIMD） |
 | 資料 | IndexedDB（庫 `food-dex`、表 `foods`）。**一筆記錄同時存**：去背 PNG、縮圖原圖 JPEG、名稱、類別、標籤、備註、位置 ⇒ 圖鑑牆、地圖圖釘、詳情都從同一份資料產生，名稱／圖片／位置不會對不上 |
+| 獎勵資料 | 另一個 IndexedDB 庫 `food-dex-rewards`（事件、點數帳本、成就、票券）。與食物資料分開，壞掉或清掉都不影響食物收藏。詳見 [REWARDS-DESIGN](docs/REWARDS-DESIGN.md) |
 | 離線 | Service Worker：App 外殼於安裝時預先快取（清單由 `scripts/inject-sw.mjs` 在建置時寫入）；去背模型第一次使用時才快取；**不攔截任何跨網域請求**（OSM 政策不允許擅自離線化圖磚） |
 
 ### 去背做法（你要求說明）
@@ -105,14 +113,18 @@ src/
   types.ts, db.ts, store.ts           資料模型、IndexedDB、記憶體狀態
   bg.ts, image.ts                     去背流程、圖片處理（解碼 / 縮圖 / 裁切 / 品質檢查）
   geo.ts                              定位、精度分級、錯誤分類
+  rewards/                            任務與獎勵引擎（config.ts／catalog.ts 是管理者要改的設定檔）
+    time・stats・events・quests・achievements・ledger・redeem・snapshot・sync・demo …
   components/
     MapScreen / CollectionScreen / DetailScreen
     add/ CameraStep → ProcessingView → PreviewStep → FormStep → LocationStep（AddFlow 串起來）
+    album.tsx                         圖鑑相簿的類別小圖示、星星
+    rewards/ 任務、成就、點數、獎勵中心與詳情、我的票券、示範核銷台、示範工具
 public/sw.js, manifest.webmanifest    PWA（sw.js 內有建置時被取代的佔位符）
 scripts/copy-bg-assets.mjs            複製去背模型
 scripts/inject-sw.mjs                 建置後寫入離線快取清單與版本
 e2e/run.mjs                           端對端測試（playwright-core + 系統 Chrome）
-docs/                                 影片分析、測試報告
+docs/                                 影片分析、測試報告、任務與獎勵設計、管理方式、後端規格
 ```
 
 ---
@@ -130,6 +142,7 @@ docs/                                 影片分析、測試報告
 9. 建置時會有一則 `eval` 警告（來自 onnxruntime-web）。實際執行時是否會走到那段程式**沒有驗證**；若部署時設定嚴格的內容安全政策（CSP），請另外實測（WebAssembly 本身也需要 CSP 允許 `wasm-unsafe-eval`）。
 10. UI 只有繁體中文。
 11. **`npm audit` 會回報 3 個 high（依賴鏈：`@imgly/background-removal` → `lodash` ≤4.17.23、`zod` ≤4.6.5）。** 我的判斷是實際利用面很小——去背套件只從 lodash 匯入 `memoize`（沒用到被通報的 `_.template`／`_.unset` 等），zod 只驗證本專案寫死的設定物件，不處理使用者輸入——**但這是推論，不是滲透測試的結果**。我也試過 `npm audit fix`：它會把去背套件從 1.4.5 升到 1.7.0（會動到我已驗證過的模型資源配置），且 zod 的通報仍無法消除，所以**沒有採用**；`package.json` 把兩個去背套件固定在 1.4.5。要升級請重新跑完整測試。
+12. **任務與獎勵的限制**（完整清單見 [REWARDS-DESIGN §九](docs/REWARDS-DESIGN.md)）：全部可被使用者竄改；庫存與每人限量只在單一裝置內有意義；「不同地點」依賴可被偽造的 GPS；示範核銷台的 PIN 寫在前端；真機上的任務與獎勵頁面沒有實測。
 
 ---
 

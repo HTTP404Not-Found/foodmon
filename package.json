@@ -17,7 +17,8 @@
     "@imgly/background-removal": "1.4.5",
     "@imgly/background-removal-data": "1.4.5",
     "leaflet": "^1.9.4",
-    "preact": "^11.2.0"
+    "preact": "^11.2.0",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",

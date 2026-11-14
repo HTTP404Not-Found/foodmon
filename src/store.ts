@@ -4,6 +4,7 @@ import {
   NAME_MAX,
   NOTE_MAX,
   TAG_MAX,
+  isTaste,
   type EditableFields,
   type FoodRecord,
   type NewFood,
@@ -42,7 +43,7 @@ export function newId(): string {
 
 export class ValidationError extends Error {
   constructor(
-    public field: "name" | "note" | "tags" | "location",
+    public field: "name" | "note" | "tags" | "location" | "taste",
     message: string,
   ) {
     super(message);
@@ -122,6 +123,11 @@ export async function updateFood(id: string, patch: Partial<EditableFields>): Pr
     assertLocation(patch.location);
     next.location = patch.location;
   }
+  if (patch.taste !== undefined) {
+    if (patch.taste === null) delete next.taste;
+    else if (isTaste(patch.taste)) next.taste = patch.taste;
+    else throw new ValidationError("taste", "好不好吃只能是「好吃」或「不好吃」");
+  }
   await putFood(next);
   emit({ foods: state.foods.map((f) => (f.id === id ? next : f)) });
   return next;
@@ -173,6 +179,15 @@ export function consumeJustAdded(): FoodRecord | undefined {
   const id = justAddedId;
   justAddedId = null;
   return id ? getFoodById(id) : undefined;
+}
+
+/** 非 hook 的訂閱（獎勵系統用）；回傳取消訂閱函式。 */
+export function subscribe(fn: (s: StoreState) => void): () => void {
+  const l = () => fn(state);
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
 }
 
 export function useFoods(): StoreState {

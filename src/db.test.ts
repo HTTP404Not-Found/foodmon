@@ -13,7 +13,7 @@ import {
   updateFood,
   ValidationError,
 } from "./store";
-import type { NewFood } from "./types";
+import { STAR_COUNT, TASTE, starsOf, type NewFood } from "./types";
 
 const png = (tag: string) => new Blob([`png-${tag}`], { type: "image/png" });
 const jpg = (tag: string) => new Blob([`jpg-${tag}`], { type: "image/jpeg" });
@@ -50,6 +50,17 @@ describe("名稱驗證", () => {
   it("超過 40 字會被拒絕", () => {
     expect(() => normalizeName("a".repeat(41))).toThrow(ValidationError);
     expect(normalizeName("a".repeat(40))).toHaveLength(40);
+  });
+});
+
+describe("coverage 欄位（獎勵系統用）", () => {
+  it("新增時寫入的去背占比會存下來；沒有該欄位的舊資料也能正常讀寫", async () => {
+    const withCov = await addFood({ ...sample("有占比"), coverage: 0.42 });
+    expect((await getFood(withCov.id))?.coverage).toBe(0.42);
+    const legacy = await addFood(sample("舊資料"));
+    expect((await getFood(legacy.id))?.coverage).toBeUndefined();
+    const edited = await updateFood(legacy.id, { name: "舊資料改名" });
+    expect(edited.coverage).toBeUndefined();
   });
 });
 
@@ -118,6 +129,55 @@ describe("修改", () => {
 
   it("修改不存在的項目會丟出錯誤", async () => {
     await expect(updateFood("nope", { name: "x" })).rejects.toThrow();
+  });
+});
+
+describe("好不好吃與圖鑑星星", () => {
+  it("新增時沒有評價；設定後存進同一筆，清除後欄位會被移除", async () => {
+    const rec = await addFood(sample());
+    expect(rec.taste).toBeUndefined();
+    await updateFood(rec.id, { taste: "good" });
+    expect((await getFood(rec.id))!.taste).toBe("good");
+    expect(getFoodById(rec.id)!.taste).toBe("good");
+    await updateFood(rec.id, { taste: "bad" });
+    expect((await getFood(rec.id))!.taste).toBe("bad");
+    await updateFood(rec.id, { taste: null });
+    expect("taste" in (await getFood(rec.id))!).toBe(false);
+  });
+
+  it("只改評價不會動到名稱、圖片、位置；改名也不會清掉評價", async () => {
+    const rec = await addFood(sample());
+    await updateFood(rec.id, { taste: "bad" });
+    let inDb = (await getFood(rec.id))!;
+    expect(inDb.name).toBe("牛肉麵");
+    expect(await blobText(inDb.cutout)).toBe("png-a");
+    expect(inDb.location.lat).toBe(25.033);
+    await updateFood(rec.id, { name: "紅燒牛肉麵" });
+    inDb = (await getFood(rec.id))!;
+    expect(inDb.taste).toBe("bad");
+  });
+
+  it("不合法的評價被拒絕，原本的評價不變", async () => {
+    const rec = await addFood(sample());
+    await updateFood(rec.id, { taste: "good" });
+    await expect(updateFood(rec.id, { taste: "yummy" as never })).rejects.toThrow(ValidationError);
+    expect((await getFood(rec.id))!.taste).toBe("good");
+  });
+
+  it("星星規則集中在 TASTE：好吃＝1 星、不好吃＝4 星、未評價＝0 星，且不超過格數", () => {
+    expect(starsOf("good")).toBe(1);
+    expect(starsOf("bad")).toBe(4);
+    expect(starsOf(undefined)).toBe(0);
+    expect(starsOf("oops" as never)).toBe(0);
+    for (const t of Object.values(TASTE)) expect(t.stars).toBeLessThanOrEqual(STAR_COUNT);
+  });
+
+  it("舊資料（沒有 taste 欄位）重新啟動後照常讀得到", async () => {
+    const rec = await addFood(sample());
+    await closeDb();
+    __resetStoreForTests();
+    await initStore();
+    expect(getFoodById(rec.id)!.taste).toBeUndefined();
   });
 });
 

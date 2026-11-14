@@ -26,6 +26,18 @@ export function createMap(
   return map;
 }
 
+/**
+ * 安全地卸載地圖。
+ * Leaflet 1.9.4 的縮放動畫結束回呼（約 250ms 後的計時器）在 map.remove() 之後仍會執行，
+ * 讀到已被刪除的 pane 而丟出 "_leaflet_pos" 例外（快速切換畫面時會發生）。
+ * 先停掉進行中的動畫、並把「正在縮放」旗標清掉，回呼一開頭就會直接返回。
+ */
+export function disposeMap(map: L.Map) {
+  map.stop();
+  (map as unknown as { _animatingZoom?: boolean })._animatingZoom = false;
+  map.remove();
+}
+
 export function pinIcon(name: string, imgUrl: string, opts: { selected?: boolean; compact?: boolean } = {}): L.DivIcon {
   const root = document.createElement("div");
   root.className = `pin${opts.selected ? " selected" : ""}${opts.compact ? " compact" : ""}`;
