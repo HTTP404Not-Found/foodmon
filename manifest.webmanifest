@@ -1,6 +1,7 @@
 {
-  "name": "美食圖鑑",
-  "short_name": "美食圖鑑",
+  "name": "Yum Catch",
+  "short_name": "Yum Catch",
+  "description": "拍下美食、自動去背、收進圖鑑，和朋友一起看地圖、留言、塗鴉",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
