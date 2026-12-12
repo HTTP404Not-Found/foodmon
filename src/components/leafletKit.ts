@@ -38,14 +38,33 @@ export function disposeMap(map: L.Map) {
   map.remove();
 }
 
-export function pinIcon(name: string, imgUrl: string, opts: { selected?: boolean; compact?: boolean } = {}): L.DivIcon {
+export function pinIcon(
+  name: string,
+  imgUrl: string,
+  opts: { selected?: boolean; compact?: boolean; badge?: { text: string; color: string; photoUrl?: string | null } } = {},
+): L.DivIcon {
   const root = document.createElement("div");
-  root.className = `pin${opts.selected ? " selected" : ""}${opts.compact ? " compact" : ""}`;
+  root.className = `pin${opts.selected ? " selected" : ""}${opts.compact ? " compact" : ""}${opts.badge ? " friend" : ""}`;
   const img = document.createElement("img");
   img.src = imgUrl;
   img.alt = "";
   img.draggable = false;
   root.appendChild(img);
+  if (opts.badge) {
+    // 朋友的收藏：右上角小頭像，看得出是誰的
+    const b = document.createElement("span");
+    b.className = "pin-badge";
+    b.style.background = /^#[0-9a-f]{6}$/i.test(opts.badge.color) ? opts.badge.color : "#7a6f66";
+    if (opts.badge.photoUrl) {
+      const bi = document.createElement("img");
+      bi.src = opts.badge.photoUrl;
+      bi.alt = "";
+      b.appendChild(bi);
+    } else {
+      b.textContent = opts.badge.text; // textContent：不會被當成 HTML
+    }
+    root.appendChild(b);
+  }
   if (!opts.compact) {
     const label = document.createElement("span");
     label.className = "pin-name";

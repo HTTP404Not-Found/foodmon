@@ -1,20 +1,32 @@
 import L from "leaflet";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { isGeoGranted, locate, type Fix } from "../geo";
 import { go } from "../router";
+import { initialOf } from "../social/identity";
+import { myPhotoUrl, personById, useSocial } from "../social/store";
+import { friendFoodView, myFoodView, type FoodView } from "../social/views";
 import { consumeJustAdded, cutoutUrl, getState, useFoods } from "../store";
 import { categoryLabel, type FoodRecord } from "../types";
 import { toast } from "../ui";
 import { EmptyState, Banner, Sticker } from "./common";
 import { IconFork, IconLocate } from "./icons";
 import { WORLD_VIEW, createMap, disposeMap, loadSavedView, meIcon, pinIcon, saveView } from "./leafletKit";
+import { FoodSheet } from "./social/FoodSheet";
+import { FriendPicker, viewLabel, type MapView } from "./social/FriendPicker";
+import { Avatar } from "./social/parts";
 
 interface Props {
   focusId?: string;
+  /** #/map?friend=<id|all>：從朋友圖鑑「在地圖上看」進來 */
+  friendView?: string;
 }
 
-export function MapScreen({ focusId }: Props) {
+// 切換畫面後回到地圖，維持剛才選的朋友（只存在記憶體）
+let rememberedView: MapView = "me";
+
+export function MapScreen({ focusId, friendView }: Props) {
   const { foods, ready, error } = useFoods();
+  const social = useSocial();
   const elRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markers = useRef(new Map<string, { marker: L.Marker; sig: string }>());
@@ -23,6 +35,34 @@ export function MapScreen({ focusId }: Props) {
   const didAutoFit = useRef(false);
   const [locating, setLocating] = useState(false);
   const [success, setSuccess] = useState<FoodRecord | null>(null);
+  const [view, setViewState] = useState<MapView>(focusId ? "me" : (friendView ?? rememberedView));
+  const [sheet, setSheet] = useState<FoodView | null>(null);
+  const fitFor = useRef<MapView | null>(null);
+
+  const setView = (v: MapView) => {
+    rememberedView = v;
+    setSheet(null);
+    fitFor.current = v === "me" ? null : v; // 換成朋友時，自動把地圖移到他們的收藏
+    setViewState(v);
+  };
+  useEffect(() => {
+    if (focusId) setView("me");
+    else if (friendView) setView(friendView);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId, friendView]);
+
+  // 選的朋友被移除了 → 回到我的美食
+  useEffect(() => {
+    if (social.ready && view !== "me" && view !== "all" && !social.friends.some((f) => f.id === view)) setView("me");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [social.ready, social.friends, view]);
+
+  const meId = social.me?.id ?? "me";
+  const items: FoodView[] = useMemo(() => {
+    if (view === "me") return foods.map((f) => myFoodView(f, meId));
+    const list = view === "all" ? social.foods : social.foods.filter((f) => f.ownerId === view);
+    return list.map(friendFoodView);
+  }, [view, foods, social.foods, meId]);
 
   // 建立地圖（一次）
   useEffect(() => {
@@ -49,6 +89,7 @@ export function MapScreen({ focusId }: Props) {
     }
     const map = createMap(el, center, zoom);
     map.on("moveend", () => saveView(map));
+    map.on("click", () => setSheet(null));
     mapRef.current = map;
     meLayer.current = L.layerGroup().addTo(map);
 
@@ -64,44 +105,58 @@ export function MapScreen({ focusId }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 同步 pin：名稱或圖片變了就更新，被刪除就移除
+  // 同步 pin：名稱或圖片變了就更新，被刪除或換了要看的人就移除
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const live = new Set<string>();
-    for (const f of foods) {
-      live.add(f.id);
-      const url = cutoutUrl(f);
-      const sig = `${f.name}|${url}|${f.location.lat}|${f.location.lng}|${f.id === focusId}`;
-      const hit = markers.current.get(f.id);
+    for (const f of items) {
+      const key = `${f.ownerId}|${f.id}`;
+      live.add(key);
+      const mine = view === "me";
+      const owner = mine ? null : personById(f.ownerId, social);
+      const badge = owner ? { text: initialOf(owner.name), color: owner.color, photoUrl: owner.isMe ? myPhotoUrl(social.me) : null } : undefined;
+      const selected = mine ? f.id === focusId : sheet?.id === f.id && sheet.ownerId === f.ownerId;
+      const sig = `${f.name}|${f.imgUrl}|${f.lat}|${f.lng}|${selected}|${badge?.text}|${badge?.color}`;
+      const hit = markers.current.get(key);
       if (hit && hit.sig === sig) continue;
-      const icon = pinIcon(f.name, url, { selected: f.id === focusId });
+      const icon = pinIcon(f.name, f.imgUrl, { selected, badge });
       if (hit) {
-        hit.marker.setLatLng([f.location.lat, f.location.lng]).setIcon(icon);
+        hit.marker.setLatLng([f.lat, f.lng]).setIcon(icon);
         hit.sig = sig;
       } else {
-        const marker = L.marker([f.location.lat, f.location.lng], {
+        const marker = L.marker([f.lat, f.lng], {
           icon,
           title: f.name,
-          alt: f.name,
+          alt: owner ? `${owner.name} 的 ${f.name}` : f.name,
           riseOnHover: true,
         }).addTo(map);
-        marker.on("click", () => go(`/food/${f.id}`));
-        markers.current.set(f.id, { marker, sig });
+        marker.on("click", () => {
+          if (mine) go(`/food/${f.id}`);
+          else setSheet(f);
+        });
+        markers.current.set(key, { marker, sig });
       }
     }
-    for (const [id, { marker }] of markers.current) {
-      if (!live.has(id)) {
+    for (const [key, { marker }] of markers.current) {
+      if (!live.has(key)) {
         marker.remove();
-        markers.current.delete(id);
+        markers.current.delete(key);
       }
     }
     // 第一次沒有任何已存視角時，資料載入後自動移到最新一筆
-    if (!didAutoFit.current && foods[0]) {
+    if (view === "me" && !didAutoFit.current && foods[0]) {
       didAutoFit.current = true;
       map.setView([foods[0].location.lat, foods[0].location.lng], 16);
     }
-  }, [foods, focusId]);
+    // 換成朋友時，把他們的收藏都放進畫面
+    if (fitFor.current && fitFor.current === view && items.length) {
+      fitFor.current = null;
+      const b = L.latLngBounds(items.map((f) => [f.lat, f.lng] as [number, number]));
+      map.fitBounds(b, { padding: [70, 70], maxZoom: 16, animate: false });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, focusId, view, sheet, social.friends, social.me]);
 
   // 聚焦剛新增 / 指定的食物，並顯示「找到新美食」
   useEffect(() => {
@@ -110,7 +165,10 @@ export function MapScreen({ focusId }: Props) {
     const f = focusId ? foods.find((x) => x.id === focusId) : undefined;
     if (map && f) map.setView([f.location.lat, f.location.lng], Math.max(map.getZoom(), 17));
     const added = consumeJustAdded();
-    if (added) setSuccess(added);
+    if (added) {
+      setView("me");
+      setSuccess(added);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, ready]);
 
@@ -149,24 +207,26 @@ export function MapScreen({ focusId }: Props) {
     );
   }
 
+  const me = social.me ? personById(social.me.id, social) : null;
+  const viewedFriend = view !== "me" && view !== "all" ? social.friends.find((f) => f.id === view) : undefined;
+
   return (
-    <section class="screen map-screen" data-testid="screen-map">
+    <section class="screen map-screen" data-testid="screen-map" data-view={view}>
       <div class="map-canvas" ref={elRef} data-testid="map-canvas" />
       <header class="topbar floating">
         <div class="chip" data-testid="food-count">
           <IconFork width={16} height={16} />
-          <span>{foods.length} 道美食</span>
+          <span>{view === "me" ? `${foods.length} 道美食` : `${items.length} 道`}</span>
         </div>
-        <h1>美食圖鑑</h1>
-        <button
-          class={`round-btn ${locating ? "busy" : ""}`}
-          aria-label="定位到我的位置"
-          onClick={locateMe}
-          data-testid="locate-btn"
-        >
-          <IconLocate width={22} height={22} />
+        {social.ready && !social.error ? <FriendPicker view={view} onChange={setView} /> : <h1 class="brand-title">Yum Catch</h1>}
+        <button class="avatar-btn" onClick={() => go("/me")} aria-label="我的檔案" data-testid="me-btn">
+          {me ? <Avatar person={me} size={44} /> : <span class="avatar" style={{ width: "44px", height: "44px", background: "#1a6079" }} />}
         </button>
       </header>
+
+      <button class={`round-btn map-locate ${locating ? "busy" : ""}`} aria-label="定位到我的位置" onClick={locateMe} data-testid="locate-btn">
+        <IconLocate width={22} height={22} />
+      </button>
 
       {error && (
         <div class="floating-banner">
@@ -174,7 +234,19 @@ export function MapScreen({ focusId }: Props) {
         </div>
       )}
 
-      {ready && !error && foods.length === 0 && (
+      {view !== "me" && items.length === 0 && social.ready && (
+        <div class="floating-banner" data-testid="friend-view-empty">
+          <Banner kind="info">
+            {viewedFriend?.source === "invite"
+              ? `要等接上伺服器，才看得到 ${viewedFriend.name} 的收藏（目前是示範版）。`
+              : view === "all"
+                ? "還沒有朋友的收藏。到「加朋友」邀請朋友吧！"
+                : `${viewLabel(view, social)} 還沒有收藏。`}
+          </Banner>
+        </div>
+      )}
+
+      {view === "me" && ready && !error && foods.length === 0 && (
         <div class="map-empty">
           <EmptyState
             title="還沒有收藏任何食物"
@@ -183,6 +255,8 @@ export function MapScreen({ focusId }: Props) {
           />
         </div>
       )}
+
+      {sheet && <FoodSheet key={`${sheet.ownerId}|${sheet.id}`} food={sheet} onClose={() => setSheet(null)} />}
 
       {success && (
         <div class="overlay" role="dialog" aria-modal="true" aria-label="找到新美食" data-testid="success-modal">

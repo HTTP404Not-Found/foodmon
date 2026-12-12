@@ -14,6 +14,10 @@ import { RewardsScreen, WalletScreen } from "./components/rewards/RewardsScreen"
 import { VoucherScreen } from "./components/rewards/VoucherScreen";
 import { go, useRoute } from "./router";
 import { useSnapshot } from "./rewards/useRewards";
+import { FriendFoodScreen, FriendScreen } from "./components/social/FriendScreens";
+import { FriendsScreen } from "./components/social/FriendsScreen";
+import { InviteCard } from "./components/social/InviteCard";
+import { ProfileScreen } from "./components/social/ProfileScreen";
 
 type Tab = "map" | "collection" | "quests" | "rewards";
 
@@ -41,9 +45,17 @@ export function App() {
 
   const closeAdd = () => go(`/${lastRoot.current}`, true);
 
-  /** 目前要顯示的主畫面；新增流程是疊在上一個分頁畫面之上。 */
+  /** 目前要顯示的主畫面；新增流程與邀請卡片是疊在上一個分頁畫面之上。 */
   function screen(r: string, s: string | undefined) {
     switch (r) {
+      case "me":
+        return <ProfileScreen />;
+      case "friends":
+        return <FriendsScreen />;
+      case "friend": {
+        const foodId = route.segments[2];
+        return foodId ? <FriendFoodScreen ownerId={s ?? ""} foodId={foodId} key={`${s}/${foodId}`} /> : <FriendScreen id={s ?? ""} key={s} />;
+      }
       case "food":
         return <DetailScreen id={s ?? ""} key={s} />;
       case "collection":
@@ -63,17 +75,24 @@ export function App() {
       case "demo":
         return <DemoScreen />;
       default:
-        return <MapScreen focusId={r === "map" ? (route.query.get("focus") ?? undefined) : undefined} />;
+        return (
+          <MapScreen
+            focusId={r === "map" ? (route.query.get("focus") ?? undefined) : undefined}
+            friendView={r === "map" ? (route.query.get("friend") ?? undefined) : undefined}
+          />
+        );
     }
   }
 
-  const base = root === "add" ? lastRoot.current : root;
+  const overlay = root === "add" || root === "invite";
+  const base = root === "add" ? lastRoot.current : root === "invite" ? "map" : root;
 
   return (
     <div class="app">
-      {screen(base, root === "add" ? undefined : sub)}
+      {screen(base, overlay ? undefined : sub)}
 
       {root === "add" && <AddFlow onClose={closeAdd} />}
+      {root === "invite" && <InviteCard code={sub ?? ""} onClose={() => go("/map", true)} />}
 
       {showNav && (
         <nav class="bottom-nav" aria-label="主要導覽">

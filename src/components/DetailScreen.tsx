@@ -6,17 +6,30 @@ import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS, TASTE, categoryLabel, type
 import { formatCoord, formatDate, toast } from "../ui";
 import { TasteChips } from "./album";
 import { ConfirmDialog, EmptyState, Sticker } from "./common";
-import { IconBack, IconMap, IconPin, IconRefresh, IconTrash } from "./icons";
+import { IconBack, IconBrush, IconMap, IconPin, IconRefresh, IconTrash } from "./icons";
+import { CommentThread } from "./social/parts";
+import { DecorLayer } from "./social/DecorLayer";
+import { useSocial } from "../social/store";
+import { foodSurface } from "../social/types";
 import { createMap, disposeMap, pinIcon } from "./leafletKit";
 import { ProcessingView } from "./add/ProcessingView";
 
-function MiniMap({ food }: { food: FoodRecord }) {
+export interface MiniMapProps {
+  lat: number;
+  lng: number;
+  name: string;
+  url: string;
+  accuracy?: number | null;
+}
+
+/** 詳情頁的小地圖（我的收藏與朋友的收藏共用）；不能拖曳縮放，只顯示位置 */
+export function MiniMapAt({ lat, lng, name, url, accuracy }: MiniMapProps) {
   const elRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerRef = useRef<L.LayerGroup | null>(null);
 
   useEffect(() => {
-    const map = createMap(elRef.current!, [food.location.lat, food.location.lng], 16, {
+    const map = createMap(elRef.current!, [lat, lng], 16, {
       dragging: false,
       touchZoom: false,
       scrollWheelZoom: false,
@@ -38,21 +51,26 @@ function MiniMap({ food }: { food: FoodRecord }) {
     const layer = layerRef.current;
     if (!map || !layer) return;
     layer.clearLayers();
-    const ll: L.LatLngExpression = [food.location.lat, food.location.lng];
-    if (food.location.source === "gps" && food.location.accuracy != null) {
+    const ll: L.LatLngExpression = [lat, lng];
+    if (accuracy != null) {
       L.circle(ll, {
-        radius: food.location.accuracy,
+        radius: accuracy,
         color: "#1A6079",
         weight: 1,
         fillOpacity: 0.1,
         interactive: false,
       }).addTo(layer);
     }
-    L.marker(ll, { icon: pinIcon(food.name, cutoutUrl(food), { compact: true }), interactive: false, keyboard: false }).addTo(layer);
+    L.marker(ll, { icon: pinIcon(name, url, { compact: true }), interactive: false, keyboard: false }).addTo(layer);
     map.setView(ll, 16);
-  }, [food.location.lat, food.location.lng, food.name, food.cutout]);
+  }, [lat, lng, name, url, accuracy]);
 
   return <div class="mini-map" ref={elRef} data-testid="mini-map" />;
+}
+
+function MiniMap({ food }: { food: FoodRecord }) {
+  const loc = food.location;
+  return <MiniMapAt lat={loc.lat} lng={loc.lng} name={food.name} url={cutoutUrl(food)} accuracy={loc.source === "gps" ? loc.accuracy : null} />;
 }
 
 export function DetailScreen({ id }: { id: string }) {
@@ -65,6 +83,8 @@ export function DetailScreen({ id }: { id: string }) {
   const [customTag, setCustomTag] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const [reproc, setReproc] = useState(false);
+  const [doodling, setDoodling] = useState(false);
+  const social = useSocial();
 
   useEffect(() => {
     if (food) {
@@ -191,8 +211,14 @@ export function DetailScreen({ id }: { id: string }) {
       </header>
 
       <div class="scroll">
-        <div class="detail-stage">
+        <div class={`detail-stage ${doodling ? "doodling" : ""}`}>
           <Sticker src={url} alt={f.name} class="big" />
+          {social.me && <DecorLayer surface={foodSurface(social.me.id, f.id)} ownerId={social.me.id} editing={doodling} onDone={() => setDoodling(false)} testid="food-decor" />}
+          {social.me && !doodling && (
+            <button class="stage-doodle" onClick={() => setDoodling(true)} data-testid="food-doodle">
+              <IconBrush width={16} height={16} /> 塗鴉
+            </button>
+          )}
         </div>
 
         <label class="field name-field">
@@ -295,6 +321,12 @@ export function DetailScreen({ id }: { id: string }) {
           </p>
           <p class="meta">收藏於 {formatDate(f.createdAt)}</p>
         </div>
+
+        {social.me && (
+          <div class="field">
+            <CommentThread ownerId={social.me.id} foodId={f.id} />
+          </div>
+        )}
 
         <div class="detail-actions">
           <button class="btn ghost" onClick={() => go(`/map?focus=${f.id}`)} data-testid="detail-on-map">

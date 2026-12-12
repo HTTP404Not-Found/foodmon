@@ -1,5 +1,5 @@
 // 端對端測試：在真實 Chrome（headless、手機尺寸）上跑完整流程。
-// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|layout|all]   （預設 all）
+// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|layout|social|all]   （預設 all）
 // 需先 npm run build；若 4173 沒有伺服器，會自動啟動 vite preview。
 import { chromium } from "playwright-core";
 import { spawn, execFileSync } from "node:child_process";
@@ -419,7 +419,9 @@ async function groupCore() {
     await goHash(page, "#/collection");
     await page.waitForSelector(T("wall"));
     eq(await page.locator(T("wall-item")).count(), 2, "牆上項目數");
-    eq((await page.locator(T("wall-name")).first().textContent()).trim(), "芒果冰", "預設新→舊");
+    eq((await page.locator(T("wall-name")).first().textContent()).trim(), "紅燒牛肉麵", "預設「手帳」：舊→新");
+    await page.click(T("sort-new"));
+    eq((await page.locator(T("wall-name")).first().textContent()).trim(), "芒果冰", "最新：新→舊");
     await page.click(T("sort-name"));
     const names = await page.locator(T("wall-name")).allTextContents();
     eq([...names].sort((a, b) => a.localeCompare(b, "zh-Hant")), names.map((s) => s), "名稱排序");
@@ -642,12 +644,16 @@ async function groupFailure() {
 // 群組 5：任務與獎勵（跨日、時鐘、成就、兌換、核銷、退點、履約、故障、重啟、遷移）
 // ===================================================================
 // 時間控制：只位移 Date（不動計時器），所以可以模擬「換日」「調回時鐘」而不影響 App 的逾時邏輯。
-const TIME_SHIM = () => {
+// startMs：第一次載入（還沒呼叫 setNow）時就使用的假時間。
+// 一定要給：獎勵系統會記住「看過的最晚時間」防止調回時鐘；若第一次載入用的是真實時間，
+// 而測試固定的日期（2026-11-15）早於真實日期，之後所有「現在」都會被當成調回時鐘而改用真實時間。
+const TIME_SHIM = (startMs) => {
   const RD = Date;
   const real = RD.now.bind(RD);
   let off = 0;
   try {
-    off = Number(localStorage.getItem("__e2e_off") || 0);
+    const saved = localStorage.getItem("__e2e_off");
+    off = saved != null ? Number(saved) : startMs ? startMs - real() : 0;
   } catch {}
   class FD extends RD {
     constructor(...a) {
@@ -707,7 +713,7 @@ async function groupRewards() {
   console.log("\n[rewards] 任務與獎勵");
   const dir = fs.mkdtempSync(path.join(TMP, "prof-rw-"));
   let { ctx, page } = await launch({ dir });
-  await ctx.addInitScript(TIME_SHIM);
+  await ctx.addInitScript(TIME_SHIM, Date.parse("2026-11-15T10:00:00+08:00"));
   page.setDefaultTimeout(30_000);
   // 點數：分頁畫面右上角的小標籤（points-balance），或「收藏點數」頁的大數字（balance-num）
   const balance = async () => {
@@ -1243,6 +1249,14 @@ async function groupAlbum() {
     await page.waitForSelector(T("album"));
     await imagesLoaded(page, `${T("wall")} img`);
   }
+
+  await test("預設「手帳」排序：依收藏時間由舊到新（塗鴉固定在頁上）；切到「最新」後新→舊", async () => {
+    eq(await page.getAttribute(T("album"), "data-sort"), "diary", "預設手帳");
+    eq((await page.locator(T("wall-name")).allTextContents()).slice(0, 2), ["紅燒牛肉麵", "鹽酥雞"], "手帳：最早的在第 1 頁最前面");
+    await page.click(T("sort-new"));
+    eq(await page.getAttribute(T("album"), "data-sort"), "new", "切到最新");
+    await imagesLoaded(page, `${T("wall")} img`);
+  }, page);
   const indicator = async () => {
     const el = page.locator(T("album-page-indicator"));
     return [Number(await el.getAttribute("data-page")), Number(await el.getAttribute("data-pages"))];
@@ -1475,6 +1489,410 @@ async function groupLayout() {
   await ctx.close();
 }
 
+
+// ===================================================================
+// 群組 8：Yum Catch 交友（示範版：免註冊身分、示範朋友、朋友地圖、留言、塗鴉、邀請連結）
+// ===================================================================
+async function socialDump(page) {
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const r = indexedDB.open("yum-catch-social");
+        r.onerror = () => reject(r.error);
+        r.onsuccess = () => {
+          const db = r.result;
+          const names = ["kv", "friends", "ffoods", "comments", "decor"];
+          const out = {};
+          const tx = db.transaction(names);
+          names.forEach((n) => {
+            const q = tx.objectStore(n).getAll();
+            q.onsuccess = () => (out[n] = q.result);
+          });
+          tx.oncomplete = () => {
+            db.close();
+            const me = out.kv.find((x) => x.k === "me")?.v ?? null;
+            resolve({
+              me: me && { id: me.id, name: me.name, handle: me.handle, hasPhoto: !!me.photo },
+              friends: out.friends.map((f) => ({ id: f.id, name: f.name, source: f.source })),
+              foods: out.ffoods.length,
+              comments: out.comments.map((c) => ({ id: c.id, ownerId: c.ownerId, foodId: c.foodId, authorId: c.authorId, text: c.text })),
+              decor: out.decor.map((d) => ({ id: d.id, surface: d.surface, ownerId: d.ownerId, authorId: d.authorId, kind: d.kind, data: d.data })),
+            });
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+}
+
+async function draw(page, sel, pts) {
+  const box = await page.locator(sel).boundingBox();
+  await page.mouse.move(box.x + pts[0][0] * box.width, box.y + pts[0][1] * box.height);
+  await page.mouse.down();
+  for (const [x, y] of pts.slice(1)) await page.mouse.move(box.x + x * box.width, box.y + y * box.height, { steps: 3 });
+  await page.mouse.up();
+}
+const wave = (x0, x1, y) => Array.from({ length: 12 }, (_, i) => [x0 + ((x1 - x0) * i) / 11, y + Math.sin(i) * 0.02]);
+
+async function groupSocial() {
+  currentGroup = "social";
+  console.log("\n[social] Yum Catch 交友（示範版）");
+  const dirA = fs.mkdtempSync(path.join(TMP, "prof-social-a-"));
+  const { ctx, page } = await launch({ dir: dirA });
+  page.setDefaultTimeout(30_000);
+  await page.goto(BASE);
+  await page.waitForSelector(T("screen-map"));
+  await page.waitForSelector(T("friend-picker"));
+  const TARO = "d0000000-0000-4000-8000-000000000001";
+  const KEN = "d0000000-0000-4000-8000-000000000002";
+  let me = null;
+
+  await test("改名：網頁標題、加到主畫面的名稱都是 Yum Catch", async () => {
+    eq(await page.title(), "Yum Catch", "document.title");
+    const mf = await page.evaluate(async () => (await fetch("./manifest.webmanifest")).json());
+    eq([mf.name, mf.short_name], ["Yum Catch", "Yum Catch"], "manifest");
+    eq(await page.getAttribute('meta[name="apple-mobile-web-app-title"]', "content"), "Yum Catch", "iOS 主畫面名稱");
+  }, page);
+
+  await test("第一次開啟：免註冊自動產生身分、自動加入 4 位示範朋友（12 道收藏）；地圖預設顯示我的美食", async () => {
+    const d = await socialDump(page);
+    assert(d.me && /^yc-[a-z2-9]{6}$/.test(d.me.handle), `身分：${JSON.stringify(d.me)}`);
+    eq(d.friends.map((f) => f.source), ["demo", "demo", "demo", "demo"], "示範朋友");
+    eq(d.foods, 12, "示範收藏");
+    eq(await page.getAttribute(T("screen-map"), "data-view"), "me", "預設看我的");
+    eq((await page.textContent(T("friend-picker-label"))).trim(), "我的美食", "選單文字");
+    assert(await page.locator(T("me-btn")).isVisible(), "右上角頭像");
+    me = d.me;
+    await shot(page, "s01-map-me");
+  }, page);
+
+  await test("朋友選單：列出我、所有朋友、每位朋友（標示「示範」）；選所有朋友 → 12 個帶頭像的圖釘；選一位 → 只剩他的 3 個", async () => {
+    await page.click(T("friend-picker"));
+    await page.waitForSelector(T("friend-menu"));
+    eq(await page.locator(T("pick-friend")).count(), 4, "4 位朋友");
+    eq(await page.locator(`${T("friend-menu")} ${T("demo-badge")}`).count(), 4, "都標示範");
+    await shot(page, "s02-picker");
+    await page.click(T("pick-all"));
+    await page.waitForFunction(() => document.querySelectorAll(".food-pin .pin-badge").length === 12);
+    eq(await page.locator(".food-pin").count(), 12, "所有朋友 12 個圖釘");
+    await shot(page, "s03-map-all");
+    await page.click(T("friend-picker"));
+    await page.click(`${T("pick-friend")}[data-id="${TARO}"]`);
+    await page.waitForFunction(() => document.querySelectorAll(".food-pin").length === 3);
+    eq((await page.textContent(T("friend-picker-label"))).trim(), "小芋圓", "選單文字換成朋友名字");
+    eq(await page.locator(".food-pin .pin-badge").first().textContent(), "小", "圖釘上是朋友頭像字");
+  }, page);
+
+  let sheetFood = "";
+  await test("點朋友的圖釘 → 收藏卡片（名稱、擁有者）；在旁邊留言 → 立即出現、存進資料庫、重新整理仍在", async () => {
+    await page.locator('.food-pin[title="黑糖珍珠鮮奶"]').click();
+    await page.waitForSelector(T("food-sheet"));
+    eq((await page.textContent(T("food-sheet-name"))).trim(), "黑糖珍珠鮮奶", "名稱");
+    assert((await page.textContent(T("food-sheet-owner"))).includes("小芋圓"), "擁有者");
+    sheetFood = await page.getAttribute(T("food-sheet"), "data-id");
+    const before = Number(await page.getAttribute(T("comments"), "data-count"));
+    await page.fill(T("comment-input"), "  看起來好好喝！  ");
+    await page.click(T("comment-send"));
+    await page.waitForFunction((n) => Number(document.querySelector("[data-testid=comments]").dataset.count) === n, before + 1);
+    eq((await page.locator(T("comment-text")).last().textContent()).trim(), "看起來好好喝！", "去頭尾空白");
+    const d = await socialDump(page);
+    assert(d.comments.some((c) => c.text === "看起來好好喝！" && c.authorId === me.id && c.ownerId === TARO && c.foodId === sheetFood), "資料庫有這則留言");
+    await shot(page, "s04-sheet-comment");
+    await page.reload();
+    await page.waitForSelector(T("friend-picker"));
+    eq(await page.getAttribute(T("screen-map"), "data-view"), "me", "重新整理後回到我的美食（選擇只存在記憶體）");
+    await goHash(page, `/friend/${TARO}/${sheetFood}`);
+    await page.waitForSelector(T("screen-friend-food"));
+    assert((await page.locator(T("comment-text")).allTextContents()).includes("看起來好好喝！"), "重新整理後仍在");
+  }, page);
+
+  await test("留言規則：空白不能送出；只能刪自己的（別人在別人收藏上的留言沒有刪除鈕）；刪除後資料庫同步", async () => {
+    await page.fill(T("comment-input"), "   ");
+    assert(await page.locator(T("comment-send")).isDisabled(), "空白時送出鈕停用");
+    const rows = await page.locator(T("comment")).evaluateAll((els) => els.map((e) => ({ author: e.dataset.author, del: !!e.querySelector("[data-testid=comment-delete]") })));
+    for (const r of rows) eq(r.del, r.author === me.id, `作者 ${r.author} 的刪除鈕`);
+    await page.locator(`${T("comment")}[data-author="${me.id}"] ${T("comment-delete")}`).click();
+    await page.waitForFunction((id) => !document.querySelector(`[data-testid=comment][data-author="${id}"]`), me.id);
+    eq((await socialDump(page)).comments.filter((c) => c.authorId === me.id).length, 0, "資料庫已刪除");
+  }, page);
+
+  await test("朋友的圖鑑：手帳排序、示範塗鴉與貼圖顯示在書頁上、留言數泡泡", async () => {
+    await goHash(page, `/friend/${TARO}`);
+    await page.waitForSelector(T("screen-friend"));
+    await imagesLoaded(page, `${T("wall")} img`);
+    eq(await page.getAttribute(T("album"), "data-sort"), "diary", "手帳");
+    eq(await page.locator(T("wall-item")).count(), 3, "3 道");
+    assert(Number(await page.getAttribute(T("album-decor"), "data-count")) >= 6, "有示範塗鴉");
+    assert((await page.locator(`${T("album-decor")} ${T("decor-stroke")}`).count()) >= 4, "筆畫");
+    assert((await page.locator(`${T("album-decor")} ${T("decor-sticker")}`).count()) >= 2, "貼圖");
+    assert((await page.locator(T("cell-comments")).count()) >= 1, "留言數泡泡");
+    await shot(page, "s05-friend-album");
+  }, page);
+
+  await test("在朋友的圖鑑塗鴉：畫一筆、貼貼圖並拖曳移動、復原；作者是我；朋友自己的塗鴉擦不掉；重新整理仍在", async () => {
+    const surface = `album:${TARO}:0`;
+    const mine = async () => (await socialDump(page)).decor.filter((d) => d.surface === surface && d.authorId === me.id);
+    await page.click(T("album-doodle"));
+    await page.waitForSelector(T("decor-toolbar"));
+    eq(await page.getAttribute(T("album-decor"), "data-editing"), "1", "進入編輯");
+    await page.click(`${T("pen-color")}[data-color="#1a6079"]`);
+    await draw(page, T("album-decor"), wave(0.15, 0.6, 0.9));
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid=album-decor] [data-testid=decor-stroke]').length > 0);
+    let m = await mine();
+    eq(m.length, 1, "存了一筆");
+    eq([m[0].kind, m[0].data.color, m[0].data.tool], ["stroke", "#1a6079", "pen"], "顏色與筆種");
+    assert(m[0].data.pts.every((v) => v >= 0 && v <= 1) && m[0].data.pts.length >= 6, "座標是 0～1 的相對值");
+    // 貼圖
+    await page.click(T("tool-sticker"));
+    await page.waitForSelector(T("sticker-picker"));
+    await page.click(`${T("picker-sticker")}[data-key="crown"]`);
+    await page.waitForSelector(T("decor-selection"));
+    m = await mine();
+    const st = m.find((d) => d.kind === "sticker");
+    eq([st.data.ref.key, st.data.x, st.data.y], ["crown", 0.5, 0.42], "貼在中間");
+    await draw(page, T("album-decor"), [
+      [0.5, 0.42],
+      [0.4, 0.38],
+      [0.3, 0.3],
+    ]);
+    await page.waitForFunction(
+      async ({ id }) => {
+        const r = indexedDB.open("yum-catch-social");
+        const v = await new Promise((res) => (r.onsuccess = () => {
+          const q = r.result.transaction("decor").objectStore("decor").get(id);
+          q.onsuccess = () => { res(q.result); r.result.close(); };
+        }));
+        return v && v.data.x < 0.35 && v.data.y < 0.35;
+      },
+      { id: st.id },
+    );
+    await shot(page, "s06-doodle-edit");
+    // 橡皮擦：朋友自己的筆畫擦不掉
+    const before = (await socialDump(page)).decor.filter((d) => d.surface === surface && d.authorId === TARO).length;
+    await page.click(T("tool-eraser"));
+    await draw(page, T("album-decor"), wave(0.05, 0.95, 0.355)); // 示範的螢光筆底線位置
+    await page.waitForTimeout(300);
+    eq((await socialDump(page)).decor.filter((d) => d.surface === surface && d.authorId === TARO).length, before, "朋友的塗鴉沒被擦掉");
+    // 復原：拿掉最後加的（貼圖）
+    await page.click(T("decor-undo"));
+    await page.waitForFunction(() => !document.querySelector('[data-testid=album-decor] [data-key="crown"]'));
+    m = await mine();
+    eq(m.map((d) => d.kind), ["stroke"], "復原後只剩筆畫");
+    await page.click(T("decor-done"));
+    eq(await page.getAttribute(T("album-decor"), "data-editing"), "0", "離開編輯");
+    assert(!(await page.locator(T("decor-toolbar")).count()), "工具列收起");
+    // 不在編輯時點格子仍可開詳情（塗鴉層不擋點擊）
+    await page.locator(T("wall-item")).first().click();
+    await page.waitForSelector(T("screen-friend-food"));
+    await page.reload();
+    await goHash(page, `/friend/${TARO}`);
+    await page.waitForSelector(T("album-decor"));
+    await page.waitForFunction((id) => [...document.querySelectorAll("[data-testid=album-decor] [data-testid=decor-stroke]")].some((e) => e.dataset.author === id), me.id);
+  }, page);
+
+  await test("我的收藏：詳情頁可以留言與塗鴉；「模擬朋友留言／貼貼圖」後，我可以刪掉朋友在我收藏與頁面上的東西", async () => {
+    await seedFoods(page, [{ name: "我的牛肉麵", category: "staple" }]);
+    await page.reload();
+    await goHash(page, "/map");
+    await page.waitForSelector(T("friend-picker"));
+    const myFood = (await dbDump(page))[0];
+    await goHash(page, `/food/${myFood.id}`);
+    await page.waitForSelector(T("screen-detail"));
+    await page.fill(T("comment-input"), "自己的筆記：湯很濃");
+    await page.click(T("comment-send"));
+    await page.waitForFunction(() => document.querySelector("[data-testid=comments]").dataset.count === "1");
+    await page.click(T("food-doodle"));
+    await page.waitForSelector(T("decor-toolbar"));
+    await draw(page, T("food-decor"), wave(0.1, 0.5, 0.2));
+    await page.waitForFunction(() => document.querySelectorAll("[data-testid=food-decor] [data-testid=decor-stroke]").length === 1);
+    await page.click(T("decor-done"));
+    // 模擬朋友互動
+    await goHash(page, "/friends");
+    await page.waitForSelector(T("screen-friends"));
+    await page.click(`${T("social-demo-tools")} summary`);
+    await page.click(T("demo-sim-comment"));
+    await page.click(T("demo-sim-sticker"));
+    await page.waitForTimeout(300);
+    let d = await socialDump(page);
+    const fc = d.comments.find((c) => c.ownerId === me.id && c.authorId !== me.id);
+    assert(fc, "朋友在我收藏留言");
+    const fs2 = d.decor.find((x) => x.surface === `album:${me.id}:0` && x.authorId !== me.id);
+    assert(fs2, "朋友在我的圖鑑第 1 頁貼貼圖");
+    // 我的圖鑑：朋友的貼圖看得到；留言數泡泡；可以用橡皮擦擦掉朋友貼在我頁面上的貼圖
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("album-decor"));
+    await page.waitForSelector(`${T("album-decor")} ${T("decor-sticker")}`);
+    eq((await page.textContent(T("cell-comments"))).trim(), "2", "留言數 2");
+    await page.click(T("album-doodle"));
+    await page.waitForSelector(T("decor-toolbar"));
+    assert((await page.textContent(T("decor-authors"))).includes("的塗鴉"), "提示這頁有朋友的塗鴉");
+    await page.click(T("tool-eraser"));
+    await draw(page, T("album-decor"), [
+      [fs2.data.x, fs2.data.y],
+      [fs2.data.x + 0.01, fs2.data.y + 0.01],
+    ]);
+    await page.waitForFunction(() => !document.querySelector("[data-testid=album-decor] [data-testid=decor-sticker]"));
+    await page.click(T("decor-done"));
+    d = await socialDump(page);
+    assert(!d.decor.some((x) => x.id === fs2.id), "資料庫已刪除朋友的貼圖");
+    // 刪掉朋友在我收藏上的留言
+    await goHash(page, `/food/${myFood.id}`);
+    await page.waitForSelector(T("comments"));
+    await page.locator(`${T("comment")}[data-author="${fc.authorId}"] ${T("comment-delete")}`).click();
+    await page.waitForFunction(() => document.querySelector("[data-testid=comments]").dataset.count === "1");
+    await shot(page, "s07-my-detail");
+  }, page);
+
+  await test("手帳頁固定：新增一筆更新的收藏後，第 1 頁的第一格仍是最早的那筆，塗鴉也留在第 1 頁", async () => {
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("album"));
+    await page.click(T("album-doodle"));
+    await draw(page, T("album-decor"), wave(0.1, 0.8, 0.75));
+    await page.click(T("decor-done"));
+    await seedFoods(page, [{ name: "較新的甜點", category: "dessert" }]);
+    // seedFoods 的時間比剛才那筆早一點；手動把它改成「現在」
+    await page.evaluate(
+      () =>
+        new Promise((res) => {
+          const r = indexedDB.open("food-dex");
+          r.onsuccess = () => {
+            const tx = r.result.transaction("foods", "readwrite");
+            const st = tx.objectStore("foods");
+            st.getAll().onsuccess = (e) => {
+              for (const f of e.target.result) if (f.name === "較新的甜點") st.put({ ...f, createdAt: Date.now(), updatedAt: Date.now() });
+            };
+            tx.oncomplete = () => {
+              r.result.close();
+              res();
+            };
+          };
+        }),
+    );
+    await page.reload();
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("album-decor"));
+    eq((await page.locator(T("wall-name")).allTextContents())[0], "我的牛肉麵", "第一格仍是最早那筆");
+    eq((await page.locator(T("wall-name")).allTextContents())[1], "較新的甜點", "新的加在後面");
+    assert((await page.locator(`${T("album-decor")} ${T("decor-stroke")}`).count()) >= 1, "塗鴉還在第 1 頁");
+  }, page);
+
+  let link = "";
+  await test("我的檔案：改名（空白被擋、有效名字存檔且重新整理仍在）、邀請連結與 QR Code", async () => {
+    await page.click(T("nav-map"));
+    await page.click(T("me-btn"));
+    await page.waitForSelector(T("screen-profile"));
+    await page.fill(T("profile-name"), "   ");
+    await page.locator(T("profile-name")).blur();
+    await page.waitForSelector(T("profile-name-error"));
+    eq(await page.inputValue(T("profile-name")), me.name, "空白時還原");
+    await page.fill(T("profile-name"), "  WAI 吃貨  ");
+    await page.locator(T("profile-name")).blur();
+    await page.waitForFunction(() => document.querySelector("[data-testid=profile-name]").value === "WAI 吃貨");
+    link = (await page.textContent(T("invite-link"))).trim();
+    assert(link.startsWith(BASE + "#/invite/"), `邀請連結格式：${link}`);
+    await page.click(T("profile-qr-btn"));
+    await page.waitForSelector(T("invite-qr"));
+    assert((await page.locator(`${T("invite-qr")} path`).count()) >= 1, "QR 有模組");
+    await shot(page, "s08-qr");
+    await page.click(T("qr-close"));
+    await page.reload();
+    await page.waitForSelector(T("profile-name"));
+    eq(await page.inputValue(T("profile-name")), "WAI 吃貨", "重新整理仍在");
+    assert((await page.textContent(T("invite-link"))).includes("#/invite/"), "連結");
+    link = (await page.textContent(T("invite-link"))).trim(); // 改名後連結會更新
+    await shot(page, "s09-profile");
+  }, page);
+
+  await test("邀請連結（另一支裝置）：看到卡片 → 加為朋友 → 進到他的圖鑑（示範版說明看不到收藏）；再開一次顯示已是朋友", async () => {
+    const dirB = fs.mkdtempSync(path.join(TMP, "prof-social-b-"));
+    const B = await launch({ dir: dirB });
+    try {
+      const pb = B.page;
+      await pb.goto(BASE);
+      await pb.waitForSelector(T("friend-picker"));
+      await pb.goto(link);
+      await pb.waitForSelector(T("invite-overlay"));
+      eq((await pb.textContent(T("invite-name"))).trim(), "WAI 吃貨", "卡片上的名字");
+      await shot(pb, "s10-invite-card");
+      await pb.click(T("invite-accept"));
+      await pb.waitForSelector(T("screen-friend"));
+      assert((await pb.textContent(T("screen-friend"))).includes("示範版"), "空狀態說明");
+      const d = await socialDump(pb);
+      assert(d.friends.some((f) => f.id === me.id && f.source === "invite" && f.name === "WAI 吃貨"), "朋友列表有 A");
+      await pb.goto(link);
+      await pb.waitForSelector(T("invite-exists"));
+      await pb.click(T("invite-dismiss"));
+      await pb.waitForSelector(T("screen-map"));
+      // 地圖選單選他：提示要接上伺服器
+      await pb.click(T("friend-picker"));
+      await pb.click(`${T("pick-friend")}[data-id="${me.id}"]`);
+      await pb.waitForSelector(T("friend-view-empty"));
+      assert((await pb.textContent(T("friend-view-empty"))).includes("伺服器"), "說明看不到的原因");
+      // 壞掉的連結
+      await pb.goto(BASE + "#/invite/abc$def");
+      await pb.waitForSelector(T("invite-error"));
+      // 用貼上的方式加入同一個人：不會重複
+      await goHash(pb, "/friends");
+      await pb.waitForSelector(T("screen-friends"));
+      await pb.fill(T("add-friend-input"), link);
+      await pb.click(T("add-friend-submit"));
+      await pb.waitForTimeout(300);
+      eq((await socialDump(pb)).friends.filter((f) => f.id === me.id).length, 1, "沒有重複");
+    } finally {
+      await B.ctx.close();
+    }
+  }, page);
+
+  await test("打開自己的邀請連結：提示這是自己的，不會把自己加成朋友", async () => {
+    await page.goto(link);
+    await page.waitForSelector(T("invite-self"));
+    eq((await socialDump(page)).friends.some((f) => f.id === me.id), false, "沒有加自己");
+    await page.click(T("invite-dismiss"));
+  }, page);
+
+  await test("移除朋友：他的收藏與圖釘消失、選單少一位；示範工具可以加回", async () => {
+    await goHash(page, "/friends");
+    await page.waitForSelector(T("friend-list"));
+    await page.locator(`${T("friend-row")}[data-id="${KEN}"] ${T("friend-remove")}`).click();
+    await page.click(T("confirm-ok"));
+    await page.waitForFunction((id) => !document.querySelector(`[data-testid=friend-row][data-id="${id}"]`), KEN);
+    let d = await socialDump(page);
+    eq(d.friends.length, 3, "剩 3 位");
+    eq(d.foods, 9, "他的 3 道收藏移除");
+    assert(!d.comments.some((c) => c.authorId === KEN || c.ownerId === KEN), "他的留言移除");
+    await goHash(page, "/map");
+    await page.waitForSelector(T("friend-picker"));
+    await page.click(T("friend-picker"));
+    eq(await page.locator(T("pick-friend")).count(), 3, "選單 3 位");
+    await page.click(T("pick-all"));
+    await page.waitForFunction(() => document.querySelectorAll(".food-pin").length === 9);
+    await goHash(page, "/friends");
+    await page.waitForSelector(T("screen-friends"));
+    await page.click(`${T("social-demo-tools")} summary`);
+    await page.click(T("demo-restore"));
+    await page.waitForFunction(() => document.querySelectorAll("[data-testid=friend-row]").length === 4);
+    d = await socialDump(page);
+    eq(d.foods, 12, "加回 12 道");
+  }, page);
+
+  await test("刪除我的收藏：它的留言與詳情頁塗鴉一起從資料庫移除", async () => {
+    const myFood = (await dbDump(page)).find((f) => f.name === "我的牛肉麵");
+    let d = await socialDump(page);
+    assert(d.comments.some((c) => c.foodId === myFood.id) && d.decor.some((x) => x.surface === `food:${me.id}:${myFood.id}`), "刪除前有留言與塗鴉");
+    await goHash(page, `/food/${myFood.id}`);
+    await page.waitForSelector(T("detail-delete"));
+    await page.click(T("detail-delete"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(T("album"));
+    await page.waitForTimeout(300);
+    d = await socialDump(page);
+    assert(!d.comments.some((c) => c.foodId === myFood.id), "留言已刪");
+    assert(!d.decor.some((x) => x.surface === `food:${me.id}:${myFood.id}`), "詳情頁塗鴉已刪");
+  }, page);
+
+  await ctx.close();
+}
+
 // ===================================================================
 const group = process.argv[2] ?? "all";
 await ensureServer();
@@ -1487,6 +1905,7 @@ try {
   if (group === "all" || group === "rewards") await groupRewards();
   if (group === "all" || group === "album") await groupAlbum();
   if (group === "all" || group === "layout") await groupLayout();
+  if (group === "all" || group === "social") await groupSocial();
 
   currentGroup = "audit";
   console.log("\n[audit] 網路與隱私稽核（整個測試期間）");

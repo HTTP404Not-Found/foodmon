@@ -178,3 +178,19 @@ export function qualityWarnings(coverage: number): string[] {
   if (coverage > COVERAGE_MAX) w.push("幾乎整張都被保留，背景可能沒有去掉。可換個背景單純的角度再試。");
   return w;
 }
+
+/** 頭像：置中裁成正方形、縮成 size×size 的 JPEG */
+export async function squareAvatar(blob: Blob, size = 256): Promise<Blob> {
+  const d = await decodeImage(blob);
+  try {
+    const side = Math.min(d.width, d.height);
+    if (!side) throw new ImageError("圖片尺寸不正確");
+    const c = makeCanvas(size, size);
+    const g = ctx2d(c);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(d.source, (d.width - side) / 2, (d.height - side) / 2, side, side, 0, 0, size, size);
+    return await canvasToBlob(c, "image/jpeg", 0.86);
+  } finally {
+    d.close();
+  }
+}

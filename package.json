@@ -1,9 +1,9 @@
 {
-  "name": "food-dex",
+  "name": "yum-catch",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "美食圖鑑：拍照→本機去背→命名→GPS 位置→圖鑑牆（純前端、資料只存本機）",
+  "description": "Yum Catch（原名：美食圖鑑）：拍照→本機去背→命名→GPS 位置→圖鑑牆＋朋友地圖、留言、塗鴉（純前端示範版、資料只存本機）",
   "scripts": {
     "prepare:assets": "node scripts/copy-bg-assets.mjs",
     "dev": "npm run prepare:assets && vite --host",
