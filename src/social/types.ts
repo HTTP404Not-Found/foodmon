@@ -128,3 +128,55 @@ export const AVATAR_COLORS = ["#1a6079", "#b5654f", "#a8680f", "#b8456f", "#1f7c
 
 /** 塗鴉筆的顏色 */
 export const PEN_COLORS = ["#2a2622", "#d6453d", "#f08a24", "#f2b01e", "#3f9b5a", "#1a6079", "#e2669a", "#ffffff"] as const;
+
+/* ---------------- 每月美食票選（5.X） ---------------- */
+
+/**
+ * 我某個月份的最愛。存一份「快照」（名稱、類別、縮圖、位置、收藏時間），
+ * 之後就算刪掉那道美食，每月紀錄還是看得到。
+ */
+export interface MonthlyVote {
+  /** YYYY-MM（台北時間）；一個月一筆，也是主鍵 */
+  monthKey: string;
+  foodId: string;
+  name: string;
+  category: string;
+  taste?: import("../types").Taste;
+  /** 縮圖（PNG，保留透明背景） */
+  thumb: Blob | null;
+  lat: number;
+  lng: number;
+  foodCreatedAt: number;
+  votedAt: number;
+  updatedAt: number;
+  /** 改選了幾次 */
+  changes: number;
+}
+
+/** 朋友某個月份的最愛（指向他分享的那筆收藏） */
+export interface FriendVote {
+  /** `${ownerId}|${monthKey}` */
+  id: string;
+  ownerId: string;
+  monthKey: string;
+  foodId: string;
+  votedAt: number;
+}
+
+/**
+ * 站內推薦：把某月最愛推薦給某位朋友。一位朋友一個月一筆（再推薦一次會更新附言）。
+ * fromId＝我 → 我送出的；toId＝我 → 朋友推薦給我的。
+ * 示範版沒有伺服器，送出的推薦朋友收不到。
+ */
+export interface Recommendation {
+  /** `${fromId}|${toId}|${monthKey}` */
+  id: string;
+  fromId: string;
+  toId: string;
+  monthKey: string;
+  foodId: string;
+  name: string;
+  category: string;
+  message: string;
+  createdAt: number;
+}

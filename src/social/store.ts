@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { getState as getFoodState, subscribe as subscribeFoods, newId } from "../store";
 import type { FoodRecord } from "../types";
-import { DEFAULT_ANCHOR, DEMO_FRIEND_IDS, DEMO_FRIENDS, DEMO_REPLIES, DEMO_STICKER_KEYS, buildDemoSeed } from "./demo";
+import { DEFAULT_ANCHOR, DEMO_FRIEND_IDS, DEMO_FRIENDS, DEMO_REPLIES, DEMO_STICKER_KEYS, buildDemoMonthly, buildDemoSeed } from "./demo";
 import { SocialError, createProfile, decodeInvite, extractInviteCode, friendFromInvite, isValidColor, normalizeSocialName } from "./identity";
 import { canComment, canDecorate, canDeleteComment, canMoveDecor, canRemoveDecor, normalizeComment, sanitizeSticker, sanitizeStroke, type Viewer } from "./rules";
 import { getAll, getKv, putKv, tx } from "./sdb";
@@ -15,7 +15,10 @@ import {
   type Decoration,
   type Friend,
   type FriendFood,
+  type FriendVote,
+  type MonthlyVote,
   type Profile,
+  type Recommendation,
   type StickerData,
   type StrokeData,
 } from "./types";
@@ -35,9 +38,14 @@ export interface SocialState {
   foods: FriendFood[];
   comments: Comment[];
   decor: Decoration[];
+  /** 每月票選：我的最愛、朋友的最愛、站內推薦 */
+  votes: MonthlyVote[];
+  fvotes: FriendVote[];
+  recs: Recommendation[];
 }
 
-let state: SocialState = { ready: false, error: null, me: null, friends: [], foods: [], comments: [], decor: [] };
+const EMPTY: SocialState = { ready: false, error: null, me: null, friends: [], foods: [], comments: [], decor: [], votes: [], fvotes: [], recs: [] };
+let state: SocialState = { ...EMPTY };
 const listeners = new Set<() => void>();
 function emit(next: Partial<SocialState>) {
   state = { ...state, ...next };
@@ -45,6 +53,11 @@ function emit(next: Partial<SocialState>) {
 }
 
 export const getSocial = () => state;
+
+/** 給同一個資料層的其他模組（每月票選）更新狀態用；畫面不要直接呼叫 */
+export function _patchSocial(next: Partial<SocialState>) {
+  emit(next);
+}
 
 export function useSocial(): SocialState {
   const [s, setS] = useState(state);
@@ -72,6 +85,7 @@ export function viewer(): Viewer {
 
 const KV_ME = "me";
 const KV_DEMO = "demoSeeded";
+const KV_DEMO_MONTHLY = "demoMonthlySeeded";
 
 let initPromise: Promise<void> | null = null;
 export function initSocial(): Promise<void> {
@@ -87,9 +101,10 @@ async function doInit() {
       await putKv(KV_ME, me);
     }
     // 第一次啟動自動加入示範朋友（使用者選擇「先做純前端示範」）；之後由使用者在朋友頁自行移除／加回
-    if (!(await getKv<boolean>(KV_DEMO))) await writeDemo();
-    const [friends, foods, comments, decor] = await Promise.all([getAll<Friend>("friends"), getAll<FriendFood>("ffoods"), getAll<Comment>("comments"), getAll<Decoration>("decor")]);
-    emit({ ready: true, error: null, me, friends: sortFriends(friends), foods, comments, decor });
+    if (!(await getKv<boolean>(KV_DEMO))) await writeDemo(me.id);
+    // 舊版（只有交友、沒有每月票選）已加入的示範朋友：補上他們的每月最愛與推薦
+    if (!(await getKv<boolean>(KV_DEMO_MONTHLY))) await writeDemoMonthly(me.id, await getAll<FriendFood>("ffoods"));
+    emit({ ready: true, error: null, me, ...(await loadAll()) });
   } catch (e) {
     emit({ ready: true, error: (e as Error).message });
   }
@@ -104,16 +119,43 @@ function demoAnchor(): { lat: number; lng: number } {
   return f ? { lat: f.location.lat, lng: f.location.lng } : DEFAULT_ANCHOR;
 }
 
-async function writeDemo() {
-  const seed = buildDemoSeed(demoAnchor(), Date.now());
-  await tx(["friends", "ffoods", "comments", "decor", "kv"], "readwrite", (s) => {
+async function loadAll() {
+  const [friends, foods, comments, decor, votes, fvotes, recs] = await Promise.all([
+    getAll<Friend>("friends"),
+    getAll<FriendFood>("ffoods"),
+    getAll<Comment>("comments"),
+    getAll<Decoration>("decor"),
+    getAll<MonthlyVote>("votes"),
+    getAll<FriendVote>("fvotes"),
+    getAll<Recommendation>("recs"),
+  ]);
+  return { friends: sortFriends(friends), foods, comments, decor, votes, fvotes, recs };
+}
+
+async function writeDemo(meId: string) {
+  const now = Date.now();
+  const seed = buildDemoSeed(demoAnchor(), now);
+  const monthly = buildDemoMonthly(seed.foods, meId, now);
+  await tx(["friends", "ffoods", "comments", "decor", "fvotes", "recs", "kv"], "readwrite", (s) => {
     seed.friends.forEach((x) => s("friends").put(x));
     seed.foods.forEach((x) => s("ffoods").put(x));
     seed.comments.forEach((x) => s("comments").put(x));
     seed.decor.forEach((x) => s("decor").put(x));
+    monthly.fvotes.forEach((x) => s("fvotes").put(x));
+    monthly.recs.forEach((x) => s("recs").put(x));
     s("kv").put({ k: KV_DEMO, v: true });
+    s("kv").put({ k: KV_DEMO_MONTHLY, v: true });
   });
   return seed;
+}
+
+async function writeDemoMonthly(meId: string, foods: FriendFood[]) {
+  const monthly = buildDemoMonthly(foods, meId, Date.now());
+  await tx(["fvotes", "recs", "kv"], "readwrite", (s) => {
+    monthly.fvotes.forEach((x) => s("fvotes").put(x));
+    monthly.recs.forEach((x) => s("recs").put(x));
+    s("kv").put({ k: KV_DEMO_MONTHLY, v: true });
+  });
 }
 
 /** 我刪掉一筆收藏時，它的留言與詳情頁塗鴉、以及別人拿它當貼圖的貼紙，一起移除 */
@@ -193,7 +235,7 @@ export async function addFriendFromInvite(input: string): Promise<AddFriendResul
   return { status: "added", friend };
 }
 
-/** 移除朋友：他的收藏、他留的留言與塗鴉、以及大家在他收藏上的留言與塗鴉，一併從這支裝置移除 */
+/** 移除朋友：他的收藏、他留的留言與塗鴉、大家在他收藏上的留言與塗鴉、他的每月最愛、彼此的推薦，一併從這支裝置移除 */
 export async function removeFriend(id: string): Promise<void> {
   requireMe();
   await removeFriendsInternal([id]);
@@ -204,17 +246,23 @@ async function removeFriendsInternal(ids: string[]) {
   const fIds = state.foods.filter((f) => set.has(f.ownerId)).map((f) => f.id);
   const cIds = state.comments.filter((c) => set.has(c.authorId) || set.has(c.ownerId)).map((c) => c.id);
   const dIds = state.decor.filter((d) => set.has(d.authorId) || set.has(d.ownerId) || (d.kind === "sticker" && d.data.ref.type === "food" && set.has(d.data.ref.ownerId))).map((d) => d.id);
-  await tx(["friends", "ffoods", "comments", "decor"], "readwrite", (s) => {
+  const vIds = state.fvotes.filter((v) => set.has(v.ownerId)).map((v) => v.id);
+  const rIds = state.recs.filter((r) => set.has(r.fromId) || set.has(r.toId)).map((r) => r.id);
+  await tx(["friends", "ffoods", "comments", "decor", "fvotes", "recs"], "readwrite", (s) => {
     ids.forEach((id) => s("friends").delete(id));
     fIds.forEach((id) => s("ffoods").delete(id));
     cIds.forEach((id) => s("comments").delete(id));
     dIds.forEach((id) => s("decor").delete(id));
+    vIds.forEach((id) => s("fvotes").delete(id));
+    rIds.forEach((id) => s("recs").delete(id));
   });
   emit({
     friends: state.friends.filter((f) => !set.has(f.id)),
     foods: state.foods.filter((f) => !fIds.includes(f.id)),
     comments: state.comments.filter((c) => !cIds.includes(c.id)),
     decor: state.decor.filter((d) => !dIds.includes(d.id)),
+    fvotes: state.fvotes.filter((v) => !vIds.includes(v.id)),
+    recs: state.recs.filter((r) => !rIds.includes(r.id)),
   });
 }
 
@@ -225,10 +273,9 @@ export async function removeDemoFriends(): Promise<void> {
 
 /** 重新加入示範朋友（已經在的不會重複；之前被刪掉的留言與塗鴉也會回來） */
 export async function restoreDemoFriends(): Promise<void> {
-  requireMe();
-  await writeDemo();
-  const [friends, foods, comments, decor] = await Promise.all([getAll<Friend>("friends"), getAll<FriendFood>("ffoods"), getAll<Comment>("comments"), getAll<Decoration>("decor")]);
-  emit({ friends: sortFriends(friends), foods, comments, decor });
+  const me = requireMe();
+  await writeDemo(me.id);
+  emit(await loadAll());
 }
 
 export const isDemoFriend = (id: string) => DEMO_FRIEND_IDS.has(id);
@@ -426,7 +473,7 @@ export function friendFoodUrl(f: FriendFood): string {
 
 /** 測試用 */
 export function __resetSocialForTests() {
-  state = { ready: false, error: null, me: null, friends: [], foods: [], comments: [], decor: [] };
+  state = { ...EMPTY };
   initPromise = null;
   imgCache.clear();
   photoCache = null;

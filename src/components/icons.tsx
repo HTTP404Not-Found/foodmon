@@ -233,3 +233,9 @@ export const IconBrush = (p: P) => (
     <path d="M10 12c-2.5 0-4 1.5-4 4 0 1.5-1 2.5-2.5 3 3.5 1.5 9 1 9.5-4l-3-3Z" />
   </svg>
 );
+export const IconCrown = (p: P) => (
+  <svg {...base} {...p}>
+    <path d="M4 18 3 7l5 4 4-6 4 6 5-4-1 11Z" />
+    <path d="M4 21h16" />
+  </svg>
+);

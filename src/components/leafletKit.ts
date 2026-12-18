@@ -41,15 +41,22 @@ export function disposeMap(map: L.Map) {
 export function pinIcon(
   name: string,
   imgUrl: string,
-  opts: { selected?: boolean; compact?: boolean; badge?: { text: string; color: string; photoUrl?: string | null } } = {},
+  opts: { selected?: boolean; compact?: boolean; badge?: { text: string; color: string; photoUrl?: string | null }; crown?: boolean } = {},
 ): L.DivIcon {
   const root = document.createElement("div");
-  root.className = `pin${opts.selected ? " selected" : ""}${opts.compact ? " compact" : ""}${opts.badge ? " friend" : ""}`;
+  root.className = `pin${opts.selected ? " selected" : ""}${opts.compact ? " compact" : ""}${opts.badge ? " friend" : ""}${opts.crown ? " crowned" : ""}`;
   const img = document.createElement("img");
   img.src = imgUrl;
   img.alt = "";
   img.draggable = false;
   root.appendChild(img);
+  if (opts.crown) {
+    // 本月最愛：左上角小皇冠
+    const c = document.createElement("span");
+    c.className = "pin-crown";
+    c.title = "本月最愛";
+    root.appendChild(c);
+  }
   if (opts.badge) {
     // 朋友的收藏：右上角小頭像，看得出是誰的
     const b = document.createElement("span");

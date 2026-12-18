@@ -2,7 +2,8 @@
 
 把「拍下一道美食 → 自動去背 → 取名 → 放到你所在的位置 → 收進圖鑑牆」做成一個**純前端、資料只存本機**的手機網頁 App（PWA）。
 靈感來自你提供的兩支 Demo 影片（貓咪圖鑑類 App），把「貓」換成「美食」，並保留核心流程。
-這一版加入**交友功能（示範版）**：首頁地圖可以切換看朋友的收藏、在收藏旁邊留言、在圖鑑頁與詳情頁手寫塗鴉和貼貼圖、用邀請連結／QR Code 加朋友（參考 Locket 的操作方式）。
+加入**交友功能（示範版）**：首頁地圖可以切換看朋友的收藏、在收藏旁邊留言、在圖鑑頁與詳情頁手寫塗鴉和貼貼圖、用邀請連結／QR Code 加朋友（參考 Locket 的操作方式）。
+最新加入**每月美食票選與好友推薦（5.X）**：每月從當月收藏選出「本月最愛」、分享圖卡給朋友、推薦給朋友、看朋友的本月最愛、回顧每月紀錄。
 
 > 先看這幾點
 > 1. **沒有後端、不用登入、沒有金鑰。** 圖片與位置只存在這支裝置的瀏覽器（IndexedDB）裡。交友用的是第一次開啟時自動產生的「免註冊本機身分」。
@@ -53,6 +54,13 @@
 | 朋友的圖鑑（同款相簿、留言數） | ✅ | ✅ | — |
 | 手寫塗鴉＋貼圖（圖鑑「手帳」頁、詳情頁；朋友也能畫在我的頁面上；筆／螢光筆／橡皮擦／16 張原創貼圖／美食貼圖／移動縮放旋轉／復原） | ✅ | ✅ 畫筆、貼圖拖曳、橡皮擦權限、復原、重新整理後保存、新增收藏後塗鴉仍在原頁 | 真機手寫手感（觸控筆、手指） |
 | 示範朋友（4 位虛構朋友、12 道原創插圖收藏）與示範工具（模擬朋友留言、模擬朋友貼貼圖、移除／加回） | ✅ | ✅ | — |
+| 每月美食票選：只列當月（台北時間）收藏、選出本月最愛、截止前改選、月底鎖定、下月 1～7 日補投 | ✅ | ✅ 跨月、補投、鎖定、時鐘調回去不會重開 | — |
+| 本月最愛展示（卡片、圖鑑格子皇冠、地圖圖釘皇冠、詳情頁標籤） | ✅ | ✅ | — |
+| 分享圖卡（1080×1350、含邀請 QR、不含位置）＋系統分享／LINE | ✅ | ✅ 圖卡尺寸、QR 可解碼、LINE 連結內容 | 真機分享圖片選單、LINE App |
+| 站內推薦給朋友（一位一月一筆、附言 100 字） | ✅ | ✅ | **朋友收不到：沒有伺服器** |
+| 朋友的本月最愛、朋友推薦給你、每月紀錄（刪除美食後仍保留快照） | ✅ | ✅ | — |
+| 每月第一次投票 +30 點（改選、補發都不重複） | ✅ | ✅ 流水帳與冪等鍵 | — |
+| 月底提醒卡片（最後 3 天、還沒選才跳、每天一次；左右滑動選；按下後打開手機分享選單送出圖卡） | ✅ | ✅ 跳出時機、滑動、分享在按下當下呼叫且是 PNG、稍後再說、不支援分享時改下載 | **真機分享選單（iPhone／Android）** |
 
 **不在這個版本裡的東西**（影片有，但我刻意沒做，或做不了）：寵物包／稀有度／小遊戲／廣告（點數、任務、成就為你後來要求新增，見上表；它們不是影片裡那套 XP／金幣系統的還原）、即時「偵測到貓」的相機提示、**反向地理編碼（街道名稱）**（會把位置送到第三方，你沒同意）、地圖標記聚合、**真正的朋友同步（需要後端，見 [SOCIAL-DESIGN §六](docs/SOCIAL-DESIGN.md)）**、匯出／匯入備份、去背邊緣微調滑桿。詳見 [功能對照表](docs/VIDEO-ANALYSIS.md)。
 
@@ -69,8 +77,8 @@ npm run preview      # 以 http://localhost:4173 提供 dist/
 ```
 
 - 開發模式：`npm run dev`（`http://localhost:5173`，同網段可用 `http://<電腦IP>:5173`）。開發模式**不註冊 Service Worker**。
-- 單元測試：`npm test`（171 個，vitest + fake-indexeddb）。
-- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 3–4 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure|rewards|album|layout|social`。
+- 單元測試：`npm test`（185 個，vitest + fake-indexeddb）。
+- 端對端測試：`npm run build` 之後執行 `npm run test:e2e`。需要系統 Chrome（預設 `/usr/bin/google-chrome`，可用 `CHROME_PATH` 指定）。完整跑一次約 3–4 分鐘，報告寫到 `e2e/artifacts/`。可只跑一組：`node e2e/run.mjs core|denied|poor|failure|rewards|album|layout|social|monthly`。
 - 部署：把 `dist/` 放到任何**靜態、HTTPS** 主機即可（`base` 為 `./`，可放在子路徑）。
 
 ### 在手機上試用（重要）
@@ -92,7 +100,7 @@ npm run preview      # 以 http://localhost:4173 提供 dist/
 | 地圖 | Leaflet 1.9 + OpenStreetMap 官方圖磚（已顯示 © OpenStreetMap contributors） |
 | 去背 | `@imgly/background-removal` 1.4.5（IS-Net small 量化模型 ≈44 MB），經 onnxruntime-web 在瀏覽器內推論（WASM、單執行緒 SIMD） |
 | 資料 | IndexedDB（庫 `food-dex`、表 `foods`）。**一筆記錄同時存**：去背 PNG、縮圖原圖 JPEG、名稱、類別、標籤、備註、位置 ⇒ 圖鑑牆、地圖圖釘、詳情都從同一份資料產生，名稱／圖片／位置不會對不上 |
-| 交友資料 | 第三個 IndexedDB 庫 `yum-catch-social`（我的身分、朋友、朋友的收藏、留言、塗鴉）。壞掉或清掉都不影響收藏與點數。詳見 [SOCIAL-DESIGN](docs/SOCIAL-DESIGN.md) |
+| 交友資料 | 第三個 IndexedDB 庫 `yum-catch-social`（我的身分、朋友、朋友的收藏、留言、塗鴉、每月票選與推薦）。壞掉或清掉都不影響收藏與點數。詳見 [SOCIAL-DESIGN](docs/SOCIAL-DESIGN.md) |
 | 獎勵資料 | 另一個 IndexedDB 庫 `food-dex-rewards`（事件、點數帳本、成就、票券）。與食物資料分開，壞掉或清掉都不影響食物收藏。詳見 [REWARDS-DESIGN](docs/REWARDS-DESIGN.md) |
 | 離線 | Service Worker：App 外殼於安裝時預先快取（清單由 `scripts/inject-sw.mjs` 在建置時寫入）；去背模型第一次使用時才快取；**不攔截任何跨網域請求**（OSM 政策不允許擅自離線化圖磚） |
 
@@ -124,12 +132,13 @@ src/
   types.ts, db.ts, store.ts           資料模型、IndexedDB、記憶體狀態
   bg.ts, image.ts                     去背流程、圖片處理（解碼 / 縮圖 / 裁切 / 品質檢查）
   geo.ts                              定位、精度分級、錯誤分類
-  social/                             交友（示範版）：身分與邀請連結、權限規則、塗鴉幾何、原創貼圖、示範朋友、本機資料庫與 store
+  social/                             交友（示範版）：身分與邀請連結、權限規則、塗鴉幾何、原創貼圖、示範朋友、本機資料庫與 store、每月票選（month.ts 規則、monthly.ts 動作）
   rewards/                            任務與獎勵引擎（config.ts／catalog.ts 是管理者要改的設定檔）
     time・stats・events・quests・achievements・ledger・redeem・snapshot・sync・demo …
   components/
     MapScreen / CollectionScreen / DetailScreen / AlbumBook（我的與朋友的圖鑑共用）
     social/ 朋友選單、收藏卡片、留言、塗鴉層、我的檔案、朋友列表、邀請卡片、朋友圖鑑
+    monthly/ 每月美食票選頁、月份頁、分享圖卡
     add/ CameraStep → ProcessingView → PreviewStep → FormStep → LocationStep（AddFlow 串起來）
     album.tsx                         圖鑑相簿的類別小圖示、星星
     rewards/ 任務、成就、點數、獎勵中心與詳情、我的票券、示範核銷台、示範工具
@@ -157,6 +166,7 @@ docs/                                 影片分析、測試報告、任務與獎
 11. **`npm audit` 會回報 3 個 high（依賴鏈：`@imgly/background-removal` → `lodash` ≤4.17.23、`zod` ≤4.6.5）。** 我的判斷是實際利用面很小——去背套件只從 lodash 匯入 `memoize`（沒用到被通報的 `_.template`／`_.unset` 等），zod 只驗證本專案寫死的設定物件，不處理使用者輸入——**但這是推論，不是滲透測試的結果**。我也試過 `npm audit fix`：它會把去背套件從 1.4.5 升到 1.7.0（會動到我已驗證過的模型資源配置），且 zod 的通報仍無法消除，所以**沒有採用**；`package.json` 把兩個去背套件固定在 1.4.5。要升級請重新跑完整測試。
 12. **任務與獎勵的限制**（完整清單見 [REWARDS-DESIGN §九](docs/REWARDS-DESIGN.md)）：全部可被使用者竄改；庫存與每人限量只在單一裝置內有意義；「不同地點」依賴可被偽造的 GPS；示範核銷台的 PIN 寫在前端；真機上的任務與獎勵頁面沒有實測。
 13. **交友的限制**（完整清單見 [SOCIAL-DESIGN §七](docs/SOCIAL-DESIGN.md)）：沒有伺服器所以不會同步；示範朋友是假資料；頭像照片只存在本機；圖鑑塗鴉只在「手帳」排序顯示，刪除前面的收藏時後面的會往前遞補但塗鴉不動；依你的選擇「全部分享、不能個別關」，接上後端後朋友會看到每筆收藏的精確位置。
+14. **每月票選的限制**（見 [SOCIAL-DESIGN §八](docs/SOCIAL-DESIGN.md)）：月底卡片的「按下就打開分享選單」只在支援分享圖片的手機瀏覽器有效，其他瀏覽器改成顯示圖卡與下載；站內推薦朋友收不到（沒有伺服器）；把手機時間往前調可以提早進入下個月（本機無法防，需後端）；頁面一直開著時，跨月最多延遲 30 秒才更新。
 
 ---
 

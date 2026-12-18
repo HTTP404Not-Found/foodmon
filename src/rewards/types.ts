@@ -78,7 +78,7 @@ export interface LedgerEntry {
   /** 帶正負號：earn/refund > 0，spend < 0，adjust 可正可負 */
   amount: number;
   /** 機器可讀的原因代碼 */
-  reason: "quest" | "achievement" | "redeem" | "refund" | "demo-grant" | "adjust";
+  reason: "quest" | "achievement" | "vote" | "redeem" | "refund" | "demo-grant" | "adjust";
   /** 給人看的說明 */
   label: string;
   ref: string | null;

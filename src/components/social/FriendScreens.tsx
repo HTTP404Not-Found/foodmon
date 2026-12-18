@@ -10,7 +10,9 @@ import { AlbumBook } from "../AlbumBook";
 import { CategoryGlyph, Stars } from "../album";
 import { EmptyState, Sticker } from "../common";
 import { MiniMapAt } from "../DetailScreen";
-import { IconBack, IconBrush, IconMap, IconPin } from "../icons";
+import { IconBack, IconBrush, IconCrown, IconMap, IconPin } from "../icons";
+import { monthKeyOf, monthLabel } from "../../social/month";
+import { friendVoteOf } from "../../social/monthly";
 import { DecorLayer } from "./DecorLayer";
 import { Avatar, CommentThread, DemoBadge } from "./parts";
 
@@ -25,6 +27,8 @@ export function FriendScreen({ id }: { id: string }) {
   const friend = s.friends.find((f) => f.id === id);
   const items = useMemo(() => s.foods.filter((f) => f.ownerId === id).map(friendFoodView), [s.foods, id]);
   const counts = useMemo(() => commentCounts(id, s.comments), [id, s.comments]);
+  const favVote = friendVoteOf(id, monthKeyOf(Date.now()), s.fvotes);
+  const favFood = favVote ? s.foods.find((f) => f.ownerId === id && f.id === favVote.foodId) : undefined;
 
   if (!s.ready) return <section class="screen sub-screen"><p class="loading">載入中…</p></section>;
   if (!friend) {
@@ -68,11 +72,16 @@ export function FriendScreen({ id }: { id: string }) {
       ) : (
         <>
           <div class="friend-actions">
+            {favFood && (
+              <button class="fav-chip" onClick={() => go(`/friend/${id}/${favFood.id}`)} data-testid="friend-fav-chip">
+                <IconCrown width={15} height={15} /> 本月最愛：{favFood.name}
+              </button>
+            )}
             <button class="btn ghost small" onClick={() => go(`/map?friend=${id}`)} data-testid="friend-on-map">
               <IconMap width={16} height={16} /> 在地圖上看
             </button>
           </div>
-          <AlbumBook ownerId={id} items={items} onOpen={(f) => go(`/friend/${id}/${f.id}`)} commentCounts={counts} canDecorate={canDecorate(viewer(), id)} />
+          <AlbumBook ownerId={id} items={items} onOpen={(f) => go(`/friend/${id}/${f.id}`)} commentCounts={counts} canDecorate={canDecorate(viewer(), id)} favoriteId={favFood?.id ?? null} />
         </>
       )}
     </section>
@@ -104,6 +113,7 @@ export function FriendFoodScreen({ ownerId, foodId }: { ownerId: string; foodId:
   const owner = personById(ownerId, s);
   const mine = s.foods.filter((f) => f.ownerId === ownerId).sort(byOldest);
   const idx = mine.findIndex((f) => f.id === foodId);
+  const favOf = s.fvotes.filter((x) => x.ownerId === ownerId && x.foodId === foodId);
   return (
     <section class="screen detail-screen" data-testid="screen-friend-food" data-id={foodId}>
       <header class="topbar">
@@ -118,6 +128,11 @@ export function FriendFoodScreen({ ownerId, foodId }: { ownerId: string; foodId:
         <span class="count">{idx >= 0 ? `${idx + 1}/${mine.length}` : ""}</span>
       </header>
       <div class="scroll">
+        {favOf.map((x) => (
+          <p key={x.id} class="fav-chip static" data-testid="food-fav-chip">
+            <IconCrown width={15} height={15} /> {owner.name} 的{x.monthKey === monthKeyOf(Date.now()) ? "本月" : ` ${monthLabel(x.monthKey)}`}最愛
+          </p>
+        ))}
         <div class={`detail-stage ${doodling ? "doodling" : ""}`}>
           <Sticker src={v.imgUrl} alt={v.name} class="big" />
           <DecorLayer surface={foodSurface(ownerId, foodId)} ownerId={ownerId} editing={doodling} onDone={() => setDoodling(false)} testid="food-decor" />

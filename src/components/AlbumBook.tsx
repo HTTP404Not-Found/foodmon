@@ -4,7 +4,7 @@ import { albumSurface } from "../social/types";
 import { TASTE, categoryLabel } from "../types";
 import { CategoryGlyph, Stars } from "./album";
 import { Sticker } from "./common";
-import { IconBack, IconBrush, IconChat } from "./icons";
+import { IconBack, IconBrush, IconChat, IconCrown } from "./icons";
 import { DecorLayer } from "./social/DecorLayer";
 
 /** 每頁 2 欄 × 3 列 */
@@ -25,13 +25,15 @@ interface Props {
   commentCounts?: Map<string, number>;
   /** 我可以在這本圖鑑上塗鴉嗎（自己或朋友） */
   canDecorate: boolean;
+  /** 本月最愛的收藏 id（格子左上角顯示皇冠） */
+  favoriteId?: string | null;
 }
 
 /**
  * 筆記本風格的圖鑑相簿（我的圖鑑、朋友的圖鑑共用）。
  * 「手帳」排序下每一頁都有一層塗鴉／貼圖；頁碼依收藏時間由舊到新，所以新增收藏不會讓塗鴉對錯格子。
  */
-export function AlbumBook({ ownerId, items, onOpen, commentCounts, canDecorate }: Props) {
+export function AlbumBook({ ownerId, items, onOpen, commentCounts, canDecorate, favoriteId }: Props) {
   const mem = remembered.get(ownerId) ?? { page: 0, sort: "diary" as AlbumSort };
   const [sort, setSortState] = useState<AlbumSort>(mem.sort);
   const [page, setPageState] = useState(mem.page);
@@ -148,7 +150,7 @@ export function AlbumBook({ ownerId, items, onOpen, commentCounts, canDecorate }
                       data-testid="wall-item"
                       data-id={f.id}
                       data-cat={f.category}
-                      aria-label={`${f.name}，${categoryLabel(f.category)}，${f.taste ? TASTE[f.taste].label : "尚未評價"}${commentCounts?.get(f.id) ? `，${commentCounts.get(f.id)} 則留言` : ""}`}
+                      aria-label={`${f.name}${favoriteId === f.id ? "（本月最愛）" : ""}，${categoryLabel(f.category)}，${f.taste ? TASTE[f.taste].label : "尚未評價"}${commentCounts?.get(f.id) ? `，${commentCounts.get(f.id)} 則留言` : ""}`}
                     >
                       <div class="wall-art">
                         <Sticker src={f.imgUrl} alt="" class="fill" />
@@ -161,6 +163,11 @@ export function AlbumBook({ ownerId, items, onOpen, commentCounts, canDecorate }
                         </span>
                       </span>
                     </button>
+                    {favoriteId === f.id && (
+                      <span class="cell-crown" data-testid="cell-crown" title="本月最愛" aria-hidden="true">
+                        <IconCrown width={14} height={14} />
+                      </span>
+                    )}
                     {!!commentCounts?.get(f.id) && (
                       <span class="cell-comments" data-testid="cell-comments" aria-hidden="true">
                         <IconChat width={13} height={13} />

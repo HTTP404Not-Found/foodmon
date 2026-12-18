@@ -33,6 +33,24 @@ export const RULES = {
   demoGrantPoints: 100,
 } as const;
 
+// ───────── 每月美食票選 ─────────
+
+/**
+ * 每月美食票選（5.X）：以台北時間的月份為準。
+ * - 當月隨時可投、月底前可改；月份結束自動鎖定。
+ * - 下個月的前 graceDays 天，還沒投的人可以「補投」上個月（已投過的不能再改）。
+ * - 每個月第一次投票給 reward 點（改票、補投後再改都不會重複給；冪等鍵 vote:YYYY-MM）。
+ * - 每月最後 promptDays 天，還沒選的人打開地圖會跳出卡片提醒（每天最多一次）。
+ */
+export const MONTHLY_VOTE = {
+  graceDays: 7,
+  reward: 30,
+  /** 站內推薦附言的字數上限 */
+  messageMax: 100,
+  /** 每月最後 N 天，還沒選的人打開地圖會跳出「本月最愛」卡片（每天最多一次） */
+  promptDays: 3,
+} as const;
+
 // ───────── 每日任務 ─────────
 
 export type QuestMetric = "validCount" | "newNames" | "distinctPlaces";

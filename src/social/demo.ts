@@ -1,5 +1,6 @@
 import { DEMO_ART } from "./demoArt";
-import { albumSurface, foodSurface, type Comment, type Decoration, type Friend, type FriendFood, type StrokeData } from "./types";
+import { monthKeyOf } from "./month";
+import { albumSurface, foodSurface, type Comment, type Decoration, type Friend, type FriendFood, type FriendVote, type Recommendation, type StrokeData } from "./types";
 import type { Taste } from "../types";
 
 /**
@@ -239,3 +240,46 @@ export function buildDemoSeed(anchor: { lat: number; lng: number }, now: number)
 /** 「模擬朋友留言」用的句子（示範工具） */
 export const DEMO_REPLIES = ["看起來好好吃！", "這家在哪裡？我也想去", "下次帶我去～", "哇，收藏了！", "顏色好漂亮", "我上週也吃了這個 😋"];
 export const DEMO_STICKER_KEYS = ["heart", "star", "yum", "sparkle", "drool", "crown"];
+
+/* ---------------- 每月票選的示範資料 ---------------- */
+
+/** 每位示範朋友的「最愛」是哪一道（月份＝那道美食的收藏月份） */
+const DEMO_FAVORITES: Record<string, keyof typeof DEMO_ART> = {
+  "demo-taro": "daifuku",
+  "demo-ken": "beefnoodle",
+  "demo-mochi": "mangoice",
+  "demo-boba": "xiaolongbao",
+};
+const DEMO_RECS: { handle: string; message: string }[] = [
+  { handle: "demo-taro", message: "這個月吃過最好吃的！草莓超甜，推薦你去吃" },
+  { handle: "demo-mochi", message: "芒果超大塊，夏天一定要吃 🥭" },
+];
+
+/**
+ * 示範朋友的每月最愛，以及他們「推薦給我」的推薦（假資料，畫面上標示範）。
+ * 依資料庫裡示範收藏的實際時間計算，所以舊版已加入的示範朋友升級後也對得上。
+ */
+export function buildDemoMonthly(foods: readonly FriendFood[], meId: string, now: number): { fvotes: FriendVote[]; recs: Recommendation[] } {
+  const fvotes: FriendVote[] = [];
+  const recs: Recommendation[] = [];
+  for (const f of DEMO_FRIENDS) {
+    const food = foods.find((x) => x.ownerId === f.id && x.id === demoFoodId(f.handle, DEMO_FAVORITES[f.handle]));
+    if (!food) continue;
+    const monthKey = monthKeyOf(food.createdAt);
+    fvotes.push({ id: `${f.id}|${monthKey}`, ownerId: f.id, monthKey, foodId: food.id, votedAt: Math.min(now, food.createdAt + 3_600_000) });
+    const rec = DEMO_RECS.find((r) => r.handle === f.handle);
+    if (rec && meId)
+      recs.push({
+        id: `${f.id}|${meId}|${monthKey}`,
+        fromId: f.id,
+        toId: meId,
+        monthKey,
+        foodId: food.id,
+        name: food.name,
+        category: food.category,
+        message: rec.message,
+        createdAt: Math.min(now, food.createdAt + 7_200_000),
+      });
+  }
+  return { fvotes, recs };
+}

@@ -7,3 +7,5 @@ export { redeem, cancelRedemption, merchantUse, merchantMarkReady, merchantCompl
 export { loadSnapshot, type Snapshot, type RewardView, type RedemptionView } from "./snapshot";
 export { grantDemoPoints, adjustPoints, resetRewardsData, resetClock } from "./demo";
 export { recordFoodEvent, markFoodDeleted, reconcile } from "./events";
+export { claimVotePoints, voteIdem } from "./vote";
+export { MONTHLY_VOTE } from "./config";

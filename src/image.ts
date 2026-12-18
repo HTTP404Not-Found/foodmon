@@ -194,3 +194,21 @@ export async function squareAvatar(blob: Blob, size = 256): Promise<Blob> {
     d.close();
   }
 }
+
+/** 縮圖：長邊縮到 max 以內的 PNG（保留透明背景）；本來就夠小就原樣回傳 */
+export async function thumbnail(blob: Blob, max = 360): Promise<Blob> {
+  const d = await decodeImage(blob);
+  try {
+    const scale = Math.min(1, max / Math.max(d.width, d.height));
+    if (scale === 1 && blob.type === "image/png") return blob;
+    const w = Math.max(1, Math.round(d.width * scale));
+    const h = Math.max(1, Math.round(d.height * scale));
+    const c = makeCanvas(w, h);
+    const g = ctx2d(c);
+    g.imageSmoothingQuality = "high";
+    g.drawImage(d.source, 0, 0, w, h);
+    return await canvasToBlob(c, "image/png");
+  } finally {
+    d.close();
+  }
+}

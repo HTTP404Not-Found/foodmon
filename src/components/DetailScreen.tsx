@@ -6,7 +6,8 @@ import { CATEGORIES, NAME_MAX, NOTE_MAX, TAG_PRESETS, TASTE, categoryLabel, type
 import { formatCoord, formatDate, toast } from "../ui";
 import { TasteChips } from "./album";
 import { ConfirmDialog, EmptyState, Sticker } from "./common";
-import { IconBack, IconBrush, IconMap, IconPin, IconRefresh, IconTrash } from "./icons";
+import { IconBack, IconBrush, IconCrown, IconMap, IconPin, IconRefresh, IconTrash } from "./icons";
+import { monthKeyOf, monthLabel } from "../social/month";
 import { CommentThread } from "./social/parts";
 import { DecorLayer } from "./social/DecorLayer";
 import { useSocial } from "../social/store";
@@ -211,6 +212,13 @@ export function DetailScreen({ id }: { id: string }) {
       </header>
 
       <div class="scroll">
+        {social.votes
+          .filter((v) => v.foodId === f.id)
+          .map((v) => (
+            <button key={v.monthKey} class="fav-chip" onClick={() => go(`/monthly/${v.monthKey}`)} data-testid="food-fav-chip">
+              <IconCrown width={15} height={15} /> {v.monthKey === monthKeyOf(Date.now()) ? "本月最愛" : `${monthLabel(v.monthKey)}最愛`}
+            </button>
+          ))}
         <div class={`detail-stage ${doodling ? "doodling" : ""}`}>
           <Sticker src={url} alt={f.name} class="big" />
           {social.me && <DecorLayer surface={foodSurface(social.me.id, f.id)} ownerId={social.me.id} editing={doodling} onDone={() => setDoodling(false)} testid="food-decor" />}

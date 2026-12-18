@@ -1,5 +1,5 @@
 // 端對端測試：在真實 Chrome（headless、手機尺寸）上跑完整流程。
-// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|layout|social|all]   （預設 all）
+// 用法：node e2e/run.mjs [core|denied|poor|failure|rewards|album|layout|social|monthly|all]   （預設 all）
 // 需先 npm run build；若 4173 沒有伺服器，會自動啟動 vite preview。
 import { chromium } from "playwright-core";
 import { spawn, execFileSync } from "node:child_process";
@@ -1501,7 +1501,7 @@ async function socialDump(page) {
         r.onerror = () => reject(r.error);
         r.onsuccess = () => {
           const db = r.result;
-          const names = ["kv", "friends", "ffoods", "comments", "decor"];
+          const names = ["kv", "friends", "ffoods", "comments", "decor", "votes", "fvotes", "recs"].filter((n) => db.objectStoreNames.contains(n));
           const out = {};
           const tx = db.transaction(names);
           names.forEach((n) => {
@@ -1517,6 +1517,9 @@ async function socialDump(page) {
               foods: out.ffoods.length,
               comments: out.comments.map((c) => ({ id: c.id, ownerId: c.ownerId, foodId: c.foodId, authorId: c.authorId, text: c.text })),
               decor: out.decor.map((d) => ({ id: d.id, surface: d.surface, ownerId: d.ownerId, authorId: d.authorId, kind: d.kind, data: d.data })),
+              votes: (out.votes ?? []).map((v) => ({ monthKey: v.monthKey, foodId: v.foodId, name: v.name, thumbType: v.thumb ? v.thumb.type : null, thumbSize: v.thumb ? v.thumb.size : 0, changes: v.changes })),
+              fvotes: (out.fvotes ?? []).map((v) => ({ ownerId: v.ownerId, monthKey: v.monthKey, foodId: v.foodId })),
+              recs: (out.recs ?? []).map((r) => ({ fromId: r.fromId, toId: r.toId, monthKey: r.monthKey, name: r.name, message: r.message })),
             });
           };
           tx.onerror = () => reject(tx.error);
@@ -1893,6 +1896,323 @@ async function groupSocial() {
   await ctx.close();
 }
 
+
+// ===================================================================
+// 群組 9：每月美食票選與好友推薦（5.X）
+// ===================================================================
+async function groupMonthly() {
+  currentGroup = "monthly";
+  console.log("\n[monthly] 每月美食票選與好友推薦");
+  const dir = fs.mkdtempSync(path.join(TMP, "prof-monthly-"));
+  const { ctx, page } = await launch({ dir });
+  await ctx.addInitScript(TIME_SHIM, Date.parse("2026-12-18T12:00:00+08:00"));
+  page.setDefaultTimeout(30_000);
+  await page.goto(BASE);
+  await page.waitForSelector(T("friend-picker"));
+  const voteLedger = async () => (await rdbDump(page)).ledger.filter((e) => e.reason === "vote").map((e) => [e.idem, e.amount]);
+  const openMonthly = async () => {
+    await goHash(page, "/monthly");
+    await page.waitForSelector(T("month-panel"));
+  };
+  let picked = "";
+  let other = "";
+
+  await test("入口：圖鑑頁頂部有「本月票選」；沒有收藏時，票選頁提示先去拍；月份與截止時間用台北時間", async () => {
+    await goHash(page, "/collection");
+    await page.click(T("open-monthly"));
+    await page.waitForSelector(T("screen-monthly"));
+    await page.waitForSelector(T("month-empty"));
+    eq(await page.getAttribute(T("month-panel"), "data-month"), "2026-12", "本月");
+    assert((await page.textContent(T("month-window"))).includes("12/31 23:59"), "截止時間");
+    assert((await page.textContent(T("month-window"))).includes("還有 13 天"), "剩餘天數");
+  }, page);
+
+  await test("候選只有當月收藏；選出最愛 → 本月最愛卡片、+30 點、紀錄存了縮圖快照", async () => {
+    await setNow(page, "2026-11-20T12:00:00+08:00");
+    await seedFoods(page, [{ name: "十一月的拉麵", category: "staple" }]);
+    await setNow(page, "2026-12-18T12:00:00+08:00");
+    await seedFoods(page, [
+      { name: "紅燒牛肉麵", category: "staple" },
+      { name: "芒果冰", category: "dessert" },
+      { name: "鹽酥雞", category: "snack" },
+    ]);
+    await page.reload();
+    await page.waitForSelector(T("vote-picker"));
+    const names = await page.locator(`${T("vote-candidate")} .cand-name`).allTextContents();
+    eq(names.sort(), ["紅燒牛肉麵", "芒果冰", "鹽酥雞"].sort(), "只有 12 月的 3 道");
+    assert((await page.textContent(T("vote-reward-hint"))).includes("+30"), "點數提示");
+    const cand = page.locator(T("vote-candidate")).filter({ hasText: "芒果冰" });
+    picked = await cand.getAttribute("data-id");
+    other = await page.locator(T("vote-candidate")).filter({ hasText: "鹽酥雞" }).getAttribute("data-id");
+    assert(await page.locator(T("vote-submit")).isDisabled(), "還沒選時不能送出");
+    await cand.click();
+    await page.click(T("vote-submit"));
+    await page.waitForSelector(T("fav-card"));
+    eq((await page.textContent(T("fav-name"))).trim(), "芒果冰", "本月最愛");
+    await page.waitForTimeout(200);
+    eq(await voteLedger(), [["vote:2026-12", 30]], "點數入帳一次");
+    const d = await socialDump(page);
+    eq(d.votes.map((v) => [v.monthKey, v.name, v.thumbType, v.changes]), [["2026-12", "芒果冰", "image/png", 0]], "快照");
+    assert(d.votes[0].thumbSize > 0, "縮圖不是空的");
+    await shot(page, "m01-fav");
+  }, page);
+
+  await test("改選：卡片更新；點數不會重複給；選同一道不能送出", async () => {
+    await page.click(T("vote-change"));
+    await page.waitForSelector(T("vote-picker"));
+    assert(await page.locator(T("vote-submit")).isDisabled(), "目前選的就是原本那道");
+    await page.click(`${T("vote-candidate")}[data-id="${other}"]`);
+    await page.click(T("vote-submit"));
+    await page.waitForFunction(() => document.querySelector("[data-testid=fav-name]")?.textContent.trim() === "鹽酥雞");
+    eq(await voteLedger(), [["vote:2026-12", 30]], "仍只有一筆");
+    eq((await socialDump(page)).votes[0].changes, 1, "改選次數");
+    await page.click(T("vote-change"));
+    await page.click(`${T("vote-candidate")}[data-id="${picked}"]`);
+    await page.click(T("vote-submit"));
+    await page.waitForFunction(() => document.querySelector("[data-testid=fav-name]")?.textContent.trim() === "芒果冰");
+  }, page);
+
+  await test("本月最愛標記：圖鑑格子皇冠、詳情頁標籤、地圖圖釘皇冠", async () => {
+    await goHash(page, "/collection");
+    await page.waitForSelector(T("cell-crown"));
+    eq(await page.locator(T("cell-crown")).count(), 1, "一個皇冠");
+    const crownCell = page.locator(".album-cell").filter({ has: page.locator(T("cell-crown")) });
+    eq((await crownCell.locator(T("wall-name")).textContent()).trim(), "芒果冰", "皇冠在芒果冰");
+    eq((await page.textContent(T("open-monthly"))).trim(), "本月最愛", "按鈕文字");
+    await goHash(page, `/food/${picked}`);
+    await page.waitForSelector(T("food-fav-chip"));
+    eq((await page.textContent(T("food-fav-chip"))).trim(), "本月最愛", "詳情頁標籤");
+    await goHash(page, "/map");
+    await page.waitForSelector(T("friend-picker"));
+    await page.waitForSelector(".food-pin .pin-crown");
+    eq(await page.locator(".food-pin .pin-crown").count(), 1, "我的地圖一個皇冠");
+    eq(await page.locator(".food-pin:has(.pin-crown)").getAttribute("title"), "芒果冰", "皇冠圖釘");
+  }, page);
+
+  await test("分享：產生 1080×1350 的圖卡（不含位置資料）；LINE 連結帶上最愛與邀請連結", async () => {
+    await openMonthly();
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click(T("fav-save-card"))]);
+    const file = path.join(TMP, "card.png");
+    await dl.saveAs(file);
+    const buf = fs.readFileSync(file);
+    eq(buf.subarray(1, 4).toString(), "PNG", "PNG 檔");
+    eq([buf.readUInt32BE(16), buf.readUInt32BE(20)], [1080, 1350], "尺寸");
+    const href = decodeURIComponent(await page.getAttribute(T("fav-line"), "href"));
+    assert(href.startsWith("https://line.me/R/share?text="), "LINE 分享網址");
+    assert(href.includes("「芒果冰」") && href.includes("#/invite/"), `內容：${href}`);
+    await shot(page, "m02-share");
+  }, page);
+
+  await test("推薦給朋友：至少選一位、附言上限、送出後顯示「已推薦給」；資料庫一位一筆", async () => {
+    await page.click(T("fav-recommend"));
+    await page.waitForSelector(T("recommend-sheet"));
+    assert(await page.locator(T("rec-send")).isDisabled(), "沒選朋友不能送");
+    await page.locator(T("rec-friend")).nth(0).click();
+    await page.locator(T("rec-friend")).nth(1).click();
+    await page.fill(T("rec-message"), "字".repeat(101));
+    assert(await page.locator(T("rec-send")).isDisabled(), "超過 100 字不能送");
+    await page.fill(T("rec-message"), "  夏天必吃！  ");
+    await shot(page, "m03-recommend");
+    await page.click(T("rec-send"));
+    await page.waitForSelector(T("fav-sent"));
+    const d = await socialDump(page);
+    const mine = d.recs.filter((r) => r.fromId === d.me.id && r.monthKey === "2026-12");
+    eq(mine.length, 2, "兩位朋友各一筆");
+    eq(mine.map((r) => r.message), ["夏天必吃！", "夏天必吃！"], "附言去空白");
+  }, page);
+
+  await test("朋友的本月最愛與朋友推薦給你：顯示示範朋友的資料，點進去是朋友收藏並標示本月最愛", async () => {
+    await openMonthly();
+    await page.waitForSelector(T("friend-favs"));
+    eq(await page.locator(T("friend-fav")).count(), 4, "4 位示範朋友");
+    eq(await page.locator(T("received-rec")).count(), 2, "2 則推薦");
+    await page.locator(T("friend-fav")).first().click();
+    await page.waitForSelector(T("screen-friend-food"));
+    assert((await page.textContent(T("food-fav-chip"))).includes("本月最愛"), "朋友收藏頁標示");
+    await page.click(T("friend-food-owner"));
+    await page.waitForSelector(T("friend-fav-chip"));
+    eq(await page.locator(T("cell-crown")).count(), 1, "朋友圖鑑也有皇冠");
+  }, page);
+
+  await test("刪除被選的美食：每月紀錄仍保留名稱與縮圖", async () => {
+    await goHash(page, `/food/${picked}`);
+    await page.waitForSelector(T("detail-delete"));
+    await page.click(T("detail-delete"));
+    await page.click(T("confirm-ok"));
+    await page.waitForSelector(T("album"));
+    await openMonthly();
+    eq((await page.textContent(T("fav-name"))).trim(), "芒果冰", "卡片仍在");
+    assert(await page.locator(`${T("fav-card")} img`).count(), "縮圖仍在");
+    eq(await page.locator(T("history-item")).count(), 1, "紀錄 1 筆");
+  }, page);
+
+  await test("跨月：1/3 時 12 月已選過 → 鎖定不能改；1 月沒收藏時提示先拍", async () => {
+    await setNow(page, "2027-01-03T09:00:00+08:00");
+    await page.reload(); // 頁面開著時每 30 秒才更新一次時間；測試直接重新整理
+    await openMonthly();
+    eq(await page.getAttribute(T("month-panel"), "data-month"), "2027-01", "換成 1 月");
+    await page.waitForSelector(T("month-empty"));
+    assert(!(await page.locator(T("grace-banner")).count()), "12 月已投，不顯示補投");
+    eq(await page.locator(`${T("history-item")} .pill`).first().textContent(), "已鎖定", "12 月鎖定");
+    await page.click(T("history-item"));
+    await page.waitForSelector(T("screen-month"));
+    assert(!(await page.locator(T("vote-change")).count()), "沒有改選按鈕");
+  }, page);
+
+  await test("補投：2/2 時 1 月還沒選 → 顯示補投提示、可以補投並得到點數；之後不能改；2/8 起鎖定", async () => {
+    await setNow(page, "2027-01-15T12:00:00+08:00");
+    await seedFoods(page, [{ name: "一月的火鍋", category: "staple" }]);
+    await setNow(page, "2027-02-02T09:00:00+08:00");
+    await page.reload();
+    await openMonthly();
+    await page.waitForSelector(T("grace-banner"));
+    assert((await page.textContent(T("grace-banner"))).includes("2/7 23:59"), "補投截止");
+    await page.click(T("grace-banner"));
+    await page.waitForSelector(T("vote-picker"));
+    await page.click(T("vote-candidate"));
+    await page.click(T("vote-submit"));
+    await page.waitForSelector(T("fav-card"));
+    assert(!(await page.locator(T("vote-change")).count()), "補投後不能改");
+    eq((await voteLedger()).map((x) => x[0]).sort(), ["vote:2026-12", "vote:2027-01"], "1 月也給點數");
+    await setNow(page, "2027-02-08T00:00:00+08:00");
+    await page.reload();
+    await page.waitForSelector(T("month-panel"));
+    eq(await page.getAttribute(T("month-panel"), "data-state"), "locked", "2/8 起鎖定");
+  }, page);
+
+  await test("時鐘防護：把時鐘調回 1 月，票選頁仍是 2 月（已鎖定的月份不會重新開放）；點數帳目正確", async () => {
+    await setNow(page, "2027-01-10T12:00:00+08:00");
+    await openMonthly();
+    eq(await page.getAttribute(T("month-panel"), "data-month"), "2027-02", "有效時間不倒退");
+    const r = await rdbDump(page);
+    const bal = r.ledger.reduce((n, e) => n + e.amount, 0);
+    eq(r.ledger.filter((e) => e.reason === "vote").length, 2, "兩個月各一筆");
+    eq([...r.ledger].sort((a, b) => b.seq - a.seq)[0].balanceAfter, bal, "餘額一致");
+    eq(await page.locator(T("history-item")).count(), 2, "紀錄 2 筆");
+    await shot(page, "m04-history");
+  }, page);
+
+  await ctx.close();
+}
+
+
+// 月底「本月最愛」卡片（地圖上彈出；左右滑動選；按下後用手機分享選單送出圖卡）
+// 用替身記錄 navigator.share 的呼叫：檔案類型、大小，以及呼叫當下是否仍在使用者手勢內（瀏覽器規定）
+const SHARE_STUB = () => {
+  window.__shares = [];
+  window.__noShare = false;
+  navigator.canShare = (d) => !window.__noShare && !!(d && d.files && d.files.length);
+  navigator.share = async (d) => {
+    window.__shares.push({
+      text: d.text,
+      files: (d.files || []).map((f) => ({ name: f.name, type: f.type, size: f.size })),
+      activation: navigator.userActivation ? navigator.userActivation.isActive : null,
+    });
+  };
+};
+
+async function groupMonthlyPrompt() {
+  currentGroup = "monthly";
+  console.log("\n[monthly] 月底「本月最愛」卡片");
+  const dir = fs.mkdtempSync(path.join(TMP, "prof-mprompt-"));
+  const { ctx, page } = await launch({ dir });
+  await ctx.addInitScript(TIME_SHIM, Date.parse("2026-12-28T20:00:00+08:00"));
+  await ctx.addInitScript(SHARE_STUB);
+  page.setDefaultTimeout(30_000);
+  const toMap = async () => {
+    await page.reload();
+    await goHash(page, "/map");
+    await page.waitForSelector(T("friend-picker"));
+    await page.waitForTimeout(1200); // 卡片判斷是非同步的，等它跑完
+  };
+  await page.goto(BASE);
+  await page.waitForSelector(T("friend-picker"));
+
+  await test("月底前（12/28）不跳；12/29 起（最後 3 天）還沒選就跳出卡片，可以左右滑動", async () => {
+    await seedFoods(page, [
+      { name: "紅燒牛肉麵", category: "staple" },
+      { name: "芒果冰", category: "dessert" },
+      { name: "鹽酥雞", category: "snack" },
+    ]);
+    await toMap();
+    eq(await page.locator(T("monthly-prompt")).count(), 0, "12/28 不跳");
+    await setNow(page, "2026-12-29T09:00:00+08:00");
+    await toMap();
+    await page.waitForSelector(T("monthly-prompt"));
+    assert((await page.textContent(T("monthly-prompt"))).includes("只剩 3 天"), "剩餘天數");
+    eq(await page.locator(T("mp-slide")).count(), 3, "3 道候選");
+    eq(await page.getAttribute(T("mp-dots"), "data-index"), "0", "從第一道開始");
+    await page.click(T("mp-next"));
+    await page.waitForFunction(() => document.querySelector("[data-testid=mp-dots]").dataset.index === "1");
+    // 手指滑動＝捲動 track：直接捲到最後一道
+    await page.locator(T("mp-track")).evaluate((el) => el.scrollTo({ left: el.clientWidth * 2 }));
+    await page.waitForFunction(() => document.querySelector("[data-testid=mp-dots]").dataset.index === "2");
+    await shot(page, "mp01-pick");
+  }, page);
+
+  await test("按「這是我最喜歡的」：在按下當下打開分享選單送出圖卡（PNG），同時存成本月最愛並給點數", async () => {
+    const id = await page.locator(T("mp-slide")).nth(2).getAttribute("data-id");
+    const name = (await page.locator(`${T("mp-slide")}[data-id="${id}"] .mp-name`).textContent()).trim();
+    await page.waitForTimeout(800); // 圖卡在停下 250 ms 後預先畫好
+    await page.click(T("mp-choose"));
+    await page.waitForSelector(`${T("monthly-prompt")}[data-step="done"]`);
+    const shares = await page.evaluate(() => window.__shares);
+    eq(shares.length, 1, "分享一次");
+    eq(shares[0].files.map((f) => [f.name, f.type]), [["yum-catch-2026-12.png", "image/png"]], "分享的是圖片");
+    assert(shares[0].files[0].size > 10_000, "圖片不是空的");
+    eq(shares[0].activation, true, "在使用者按下的當下呼叫（否則手機會擋）");
+    assert(shares[0].text.includes(`「${name}」`) && shares[0].text.includes("#/invite/"), "附上文字與邀請連結");
+    eq((await page.textContent(T("mp-done-name"))).trim(), name, "完成畫面");
+    await page.waitForSelector(T("mp-card-img"));
+    const d = await socialDump(page);
+    eq(d.votes.map((v) => [v.monthKey, v.name]), [["2026-12", name]], "存成本月最愛");
+    eq((await rdbDump(page)).ledger.filter((e) => e.reason === "vote").map((e) => e.amount), [30], "+30 點");
+    await shot(page, "mp02-done");
+    await page.click(T("mp-finish"));
+    await toMap();
+    eq(await page.locator(T("monthly-prompt")).count(), 0, "選過就不再跳（同一天、隔天都一樣）");
+    await setNow(page, "2026-12-31T09:00:00+08:00");
+    await toMap();
+    eq(await page.locator(T("monthly-prompt")).count(), 0, "12/31 也不跳");
+  }, page);
+
+  await test("「稍後再說」：同一天不再跳、隔天再跳一次；不支援分享圖片的瀏覽器改成顯示圖卡與下載", async () => {
+    await setNow(page, "2027-01-10T12:00:00+08:00");
+    await seedFoods(page, [{ name: "一月的火鍋", category: "staple" }]);
+    await setNow(page, "2027-01-29T08:00:00+08:00");
+    await toMap();
+    await page.waitForSelector(T("monthly-prompt"));
+    eq(await page.locator(T("mp-dots")).count(), 0, "只有一道時不顯示點點");
+    await page.click(T("mp-later"));
+    await toMap();
+    eq(await page.locator(T("monthly-prompt")).count(), 0, "同一天不再跳");
+    await setNow(page, "2027-01-30T08:00:00+08:00");
+    await toMap();
+    await page.waitForSelector(T("monthly-prompt"));
+    await page.evaluate(() => (window.__noShare = true));
+    await page.waitForTimeout(600);
+    await page.click(T("mp-choose"));
+    await page.waitForSelector(`${T("monthly-prompt")}[data-step="done"]`);
+    eq(await page.evaluate(() => window.__shares.length), 0, "沒有呼叫分享");
+    await page.waitForSelector(T("mp-card-img"));
+    const [dl] = await Promise.all([page.waitForEvent("download"), page.click(T("mp-share"))]);
+    eq(dl.suggestedFilename(), "yum-catch-2027-01.png", "改成下載圖卡");
+    await page.click(T("mp-finish"));
+  }, page);
+
+  await test("票選頁的「預覽月底卡片」：不管日期都能預覽（示範用）", async () => {
+    await setNow(page, "2027-01-15T12:00:00+08:00");
+    await page.reload();
+    await goHash(page, "/monthly");
+    await page.click(T("preview-prompt"));
+    await page.waitForSelector(T("monthly-prompt"));
+    await page.click(T("mp-close"));
+    eq(await page.locator(T("monthly-prompt")).count(), 0, "可以關閉");
+  }, page);
+
+  await ctx.close();
+}
+
 // ===================================================================
 const group = process.argv[2] ?? "all";
 await ensureServer();
@@ -1906,6 +2226,10 @@ try {
   if (group === "all" || group === "album") await groupAlbum();
   if (group === "all" || group === "layout") await groupLayout();
   if (group === "all" || group === "social") await groupSocial();
+  if (group === "all" || group === "monthly") {
+    await groupMonthly();
+    await groupMonthlyPrompt();
+  }
 
   currentGroup = "audit";
   console.log("\n[audit] 網路與隱私稽核（整個測試期間）");

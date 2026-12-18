@@ -5,8 +5,9 @@
 import { SocialError } from "./identity";
 
 export const SOCIAL_DB = "yum-catch-social";
-const VERSION = 1;
-export type StoreName = "kv" | "friends" | "ffoods" | "comments" | "decor";
+/** v2：加入每月票選（votes：我的、fvotes：朋友的、recs：站內推薦） */
+const VERSION = 2;
+export type StoreName = "kv" | "friends" | "ffoods" | "comments" | "decor" | "votes" | "fvotes" | "recs";
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -25,6 +26,9 @@ export function openSocialDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains("ffoods")) db.createObjectStore("ffoods", { keyPath: "id" }).createIndex("ownerId", "ownerId");
       if (!db.objectStoreNames.contains("comments")) db.createObjectStore("comments", { keyPath: "id" }).createIndex("ownerId", "ownerId");
       if (!db.objectStoreNames.contains("decor")) db.createObjectStore("decor", { keyPath: "id" }).createIndex("surface", "surface");
+      if (!db.objectStoreNames.contains("votes")) db.createObjectStore("votes", { keyPath: "monthKey" });
+      if (!db.objectStoreNames.contains("fvotes")) db.createObjectStore("fvotes", { keyPath: "id" }).createIndex("ownerId", "ownerId");
+      if (!db.objectStoreNames.contains("recs")) db.createObjectStore("recs", { keyPath: "id" });
     };
     req.onsuccess = () => {
       const db = req.result;

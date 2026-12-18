@@ -4,7 +4,8 @@ import type { FoodView } from "../../social/views";
 import { TASTE, categoryLabel } from "../../types";
 import { Stars } from "../album";
 import { Sticker } from "../common";
-import { IconClose, IconGrid } from "../icons";
+import { IconClose, IconCrown, IconGrid } from "../icons";
+import { monthKeyOf } from "../../social/month";
 import { Avatar, CommentThread, DemoBadge, timeAgo } from "./parts";
 
 /** 地圖上點朋友的圖釘：底部卡片（收藏＋旁邊的留言） */
@@ -12,6 +13,7 @@ export function FoodSheet({ food, onClose }: { food: FoodView; onClose(): void }
   const s = useSocial();
   const owner = personById(food.ownerId, s);
   const detail = () => go(`/friend/${food.ownerId}/${food.id}`);
+  const isFav = s.fvotes.some((v) => v.ownerId === food.ownerId && v.foodId === food.id && v.monthKey === monthKeyOf(Date.now()));
   return (
     <div class="map-sheet" role="dialog" aria-label={`${owner.name} 的 ${food.name}`} data-testid="food-sheet" data-id={food.id}>
       <div class="sheet-grip" />
@@ -28,6 +30,11 @@ export function FoodSheet({ food, onClose }: { food: FoodView; onClose(): void }
             <span>{owner.name}</span>
             {owner.isDemo && <DemoBadge />}
           </button>
+          {isFav && (
+            <span class="fav-chip small-chip" data-testid="food-sheet-fav">
+              <IconCrown width={13} height={13} /> 本月最愛
+            </span>
+          )}
           <h2 class="map-sheet-name" data-testid="food-sheet-name">
             {food.name}
           </h2>

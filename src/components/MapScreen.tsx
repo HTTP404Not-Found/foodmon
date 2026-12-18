@@ -5,6 +5,10 @@ import { go } from "../router";
 import { initialOf } from "../social/identity";
 import { myPhotoUrl, personById, useSocial } from "../social/store";
 import { friendFoodView, myFoodView, type FoodView } from "../social/views";
+import { monthKeyOf, shouldPrompt } from "../social/month";
+import { candidatesOf, effectiveNow, myVote } from "../social/monthly";
+import { dayKeyOf } from "../rewards/time";
+import { MonthlyPrompt } from "./monthly/MonthlyPrompt";
 import { consumeJustAdded, cutoutUrl, getState, useFoods } from "../store";
 import { categoryLabel, type FoodRecord } from "../types";
 import { toast } from "../ui";
@@ -16,6 +20,10 @@ import { FriendPicker, viewLabel, type MapView } from "./social/FriendPicker";
 import { Avatar } from "./social/parts";
 
 interface Props {
+  /** 有其他疊層（新增流程、邀請卡片）時不跳月底卡片 */
+  suppressPrompt?: boolean;
+  /** #/map?prompt=monthly：示範用，不管日期直接預覽月底卡片 */
+  previewPrompt?: boolean;
   focusId?: string;
   /** #/map?friend=<id|all>：從朋友圖鑑「在地圖上看」進來 */
   friendView?: string;
@@ -24,7 +32,24 @@ interface Props {
 // 切換畫面後回到地圖，維持剛才選的朋友（只存在記憶體）
 let rememberedView: MapView = "me";
 
-export function MapScreen({ focusId, friendView }: Props) {
+/** 月底卡片「今天已經跳過」：存台北時間日期，每天最多跳一次 */
+const PROMPT_KEY = "yc.monthlyPromptDay";
+const readPromptDay = () => {
+  try {
+    return localStorage.getItem(PROMPT_KEY);
+  } catch {
+    return null;
+  }
+};
+const writePromptDay = (d: string) => {
+  try {
+    localStorage.setItem(PROMPT_KEY, d);
+  } catch {
+    /* 無痕模式等存不了：最多就是同一天會再跳一次 */
+  }
+};
+
+export function MapScreen({ focusId, friendView, suppressPrompt, previewPrompt }: Props) {
   const { foods, ready, error } = useFoods();
   const social = useSocial();
   const elRef = useRef<HTMLDivElement>(null);
@@ -37,6 +62,7 @@ export function MapScreen({ focusId, friendView }: Props) {
   const [success, setSuccess] = useState<FoodRecord | null>(null);
   const [view, setViewState] = useState<MapView>(focusId ? "me" : (friendView ?? rememberedView));
   const [sheet, setSheet] = useState<FoodView | null>(null);
+  const [prompt, setPrompt] = useState<{ monthKey: string; now: number } | null>(null);
   const fitFor = useRef<MapView | null>(null);
 
   const setView = (v: MapView) => {
@@ -105,6 +131,15 @@ export function MapScreen({ focusId, friendView }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 本月最愛（我的、朋友的）→ 圖釘加皇冠
+  const favKeys = useMemo(() => {
+    const cur = monthKeyOf(Date.now());
+    const set = new Set<string>();
+    for (const v of social.votes) if (v.monthKey === cur) set.add(`${meId}|${v.foodId}`);
+    for (const v of social.fvotes) if (v.monthKey === cur) set.add(`${v.ownerId}|${v.foodId}`);
+    return set;
+  }, [social.votes, social.fvotes, meId]);
+
   // 同步 pin：名稱或圖片變了就更新，被刪除或換了要看的人就移除
   useEffect(() => {
     const map = mapRef.current;
@@ -117,10 +152,11 @@ export function MapScreen({ focusId, friendView }: Props) {
       const owner = mine ? null : personById(f.ownerId, social);
       const badge = owner ? { text: initialOf(owner.name), color: owner.color, photoUrl: owner.isMe ? myPhotoUrl(social.me) : null } : undefined;
       const selected = mine ? f.id === focusId : sheet?.id === f.id && sheet.ownerId === f.ownerId;
-      const sig = `${f.name}|${f.imgUrl}|${f.lat}|${f.lng}|${selected}|${badge?.text}|${badge?.color}`;
+      const crown = favKeys.has(key);
+      const sig = `${f.name}|${f.imgUrl}|${f.lat}|${f.lng}|${selected}|${badge?.text}|${badge?.color}|${crown}`;
       const hit = markers.current.get(key);
       if (hit && hit.sig === sig) continue;
-      const icon = pinIcon(f.name, f.imgUrl, { selected, badge });
+      const icon = pinIcon(f.name, f.imgUrl, { selected, badge, crown });
       if (hit) {
         hit.marker.setLatLng([f.lat, f.lng]).setIcon(icon);
         hit.sig = sig;
@@ -156,7 +192,7 @@ export function MapScreen({ focusId, friendView }: Props) {
       map.fitBounds(b, { padding: [70, 70], maxZoom: 16, animate: false });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, focusId, view, sheet, social.friends, social.me]);
+  }, [items, focusId, view, sheet, social.friends, social.me, favKeys]);
 
   // 聚焦剛新增 / 指定的食物，並顯示「找到新美食」
   useEffect(() => {
@@ -206,6 +242,28 @@ export function MapScreen({ focusId, friendView }: Props) {
       { maxMs: 10000 },
     );
   }
+
+  // 月底「本月最愛」卡片：每月最後 3 天、還沒選、這個月有收藏，每天最多跳一次
+  useEffect(() => {
+    if (!ready || error || !social.ready || social.error || !social.me || focusId || suppressPrompt) return;
+    let alive = true;
+    effectiveNow().then((now) => {
+      if (!alive) return;
+      const key = monthKeyOf(now);
+      const count = candidatesOf(key).length;
+      const ok = previewPrompt ? count > 0 : shouldPrompt({ now, hasVote: !!myVote(key), candidateCount: count, lastShownDay: readPromptDay() });
+      if (!ok) {
+        if (previewPrompt) toast("這個月還沒有收藏，沒有可以選的美食", "info");
+        return;
+      }
+      if (!previewPrompt) writePromptDay(dayKeyOf(now));
+      setPrompt({ monthKey: key, now });
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, error, social.ready, social.error, !!social.me, focusId, suppressPrompt, previewPrompt]);
 
   const me = social.me ? personById(social.me.id, social) : null;
   const viewedFriend = view !== "me" && view !== "all" ? social.friends.find((f) => f.id === view) : undefined;
@@ -257,6 +315,8 @@ export function MapScreen({ focusId, friendView }: Props) {
       )}
 
       {sheet && <FoodSheet key={`${sheet.ownerId}|${sheet.id}`} food={sheet} onClose={() => setSheet(null)} />}
+
+      {prompt && !success && <MonthlyPrompt monthKey={prompt.monthKey} now={prompt.now} onClose={() => setPrompt(null)} />}
 
       {success && (
         <div class="overlay" role="dialog" aria-modal="true" aria-label="找到新美食" data-testid="success-modal">

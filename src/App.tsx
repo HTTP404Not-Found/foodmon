@@ -18,6 +18,7 @@ import { FriendFoodScreen, FriendScreen } from "./components/social/FriendScreen
 import { FriendsScreen } from "./components/social/FriendsScreen";
 import { InviteCard } from "./components/social/InviteCard";
 import { ProfileScreen } from "./components/social/ProfileScreen";
+import { MonthDetailScreen, MonthlyScreen } from "./components/monthly/MonthlyScreen";
 
 type Tab = "map" | "collection" | "quests" | "rewards";
 
@@ -50,6 +51,8 @@ export function App() {
     switch (r) {
       case "me":
         return <ProfileScreen />;
+      case "monthly":
+        return s ? <MonthDetailScreen monthKey={s} key={s} /> : <MonthlyScreen />;
       case "friends":
         return <FriendsScreen />;
       case "friend": {
@@ -79,6 +82,8 @@ export function App() {
           <MapScreen
             focusId={r === "map" ? (route.query.get("focus") ?? undefined) : undefined}
             friendView={r === "map" ? (route.query.get("friend") ?? undefined) : undefined}
+            previewPrompt={r === "map" && route.query.get("prompt") === "monthly"}
+            suppressPrompt={root === "add" || root === "invite"}
           />
         );
     }
