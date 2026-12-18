@@ -4,8 +4,8 @@
 // 刻意不攔截跨網域請求：OpenStreetMap 圖磚一律直接走瀏覽器，
 // 因為 OSM 政策不允許擅自快取/離線化其圖磚。
 // 下面兩個佔位符會在 `npm run build` 後被取代；開發模式不會註冊 SW。
-const VERSION = "food-dex-a8789bfa1b";
-const SHELL = ["./","./assets/bg-Bek-maEa.js","./assets/index-D0q92WaO.css","./assets/index-D_7v2cEj.js","./icons/icon-192.png","./icons/icon-512.png","./index.html","./manifest.webmanifest"];
+const VERSION = "food-dex-a7d85fb4b7";
+const SHELL = ["./","./assets/bg-2DQTnqrq.js","./assets/index-7Z6VQBp6.css","./assets/index-DpZqmRSN.js","./icons/icon-192.png","./icons/icon-512.png","./index.html","./manifest.webmanifest"];
 // 重要：許多伺服器/CDN（包含 vite preview）會回 `Vary: Origin`。<script type="module" crossorigin> 與
 // <link crossorigin> 的請求帶有 Origin 標頭，而預先快取時的請求沒有，caches.match 會因 Vary 不符而「找不到」，
 // 結果離線時 JS/CSS 載入失敗、整頁白畫面（E2E 實際重現）。這些都是同源、檔名帶雜湊的靜態檔，可安全忽略 Vary。
